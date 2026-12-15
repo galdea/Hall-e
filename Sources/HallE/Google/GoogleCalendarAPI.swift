@@ -59,6 +59,18 @@ struct GoogleCalendarAPI {
         return entries
     }
 
+    func hasChanges(since: Date) async throws -> Bool {
+        var components = URLComponents(string: "\(base)/calendars/primary/events")!
+        components.queryItems = [
+            .init(name: "updatedMin", value: ISO8601DateFormatter().string(from: since)),
+            .init(name: "showDeleted", value: "true"),
+            .init(name: "maxResults", value: "1"),
+            .init(name: "fields", value: "items(id),nextPageToken")
+        ]
+        let page: EventsResponse = try await get(components.url!)
+        return page.items?.isEmpty == false || page.nextPageToken != nil
+    }
+
     /// Windowed events for one calendar, expanded to single instances.
     func events(calendarId: String, timeMin: Date, timeMax: Date) async throws -> [GEvent] {
         var events: [GEvent] = []

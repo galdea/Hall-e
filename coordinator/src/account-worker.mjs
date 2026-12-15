@@ -15,6 +15,7 @@ import {handleGoogleBooking} from "./account-scheduling.mjs";
 import {handleProjects, rekeyProjects} from "./account-projects.mjs";
 import {agentTokenRoutes} from "./account-agent-tokens.mjs";
 import {MCP_PATH, mcpRoute} from "./account-mcp.mjs";
+import {mcpClientRoutes, mcpConsentRoutes, mcpOAuthPublicRoute} from "./account-mcp-oauth.mjs";
 import "./account-context-mcp.mjs";
 import {contextRoutes} from "./account-context-routes.mjs";
 import {photoRoutes, purgePendingPhotos} from "./account-photos.mjs";
@@ -82,6 +83,8 @@ async function route(request, env, ctx) {
   // The MCP endpoint is a single path outside the versioned API, because its clients are told one
   // URL and the protocol fixes the rest. It takes an agent token, never a session bearer.
   if (url.pathname === MCP_PATH) return mcpRoute(request, env);
+  const oauthPublic = await mcpOAuthPublicRoute(request, env, url.pathname);
+  if (oauthPublic) return oauthPublic;
   // The Android App Link statement file. Android fetches it over HTTPS with no redirect, which is
   // why it is served from the root rather than the versioned API (ADR 0012 revision 3, I1).
   if (url.pathname === "/.well-known/assetlinks.json") {
@@ -100,7 +103,7 @@ async function route(request, env, ctx) {
   }
   // ADR 0010: a deploy that dropped the roster is an outage, not an open door. Every sign-in
   // and authenticated area answers by its own code rather than through the blanket catch.
-  if (["auth", "account", "meetings", "projects", "transcript-archive", "calendar-accounts", "agent-tokens", "context", "transcribe"].includes(area) && rosterUnconfigured(env)) {
+  if (["auth", "account", "meetings", "projects", "transcript-archive", "calendar-accounts", "agent-tokens", "mcp-consents", "mcp-clients", "context", "transcribe"].includes(area) && rosterUnconfigured(env)) {
     return fail("roster_unconfigured", 503);
   }
   if (area === "auth") {
@@ -115,9 +118,17 @@ async function route(request, env, ctx) {
     if (response.status === 202) disposeSoon(env, ctx);
     return response;
   }
-  if (!["meetings", "projects", "transcript-archive", "calendar-accounts", "agent-tokens", "context", "transcribe"].includes(area)) return fail("not_found", 404);
+  if (!["meetings", "projects", "transcript-archive", "calendar-accounts", "agent-tokens", "mcp-consents", "mcp-clients", "context", "transcribe"].includes(area)) return fail("not_found", 404);
   const session = await authenticate(request, env);
   if (!session) return fail("unauthorized", 401);
+  if (area === "mcp-consents") {
+    if (resource !== undefined) return fail("not_found", 404);
+    return mcpConsentRoutes(request, env, session, meeting);
+  }
+  if (area === "mcp-clients") {
+    if (resource !== undefined) return fail("not_found", 404);
+    return mcpClientRoutes(request, env, session, meeting);
+  }
   if (area === "transcribe") {
     if (meeting !== "direct" || resource !== undefined) return fail("not_found", 404);
     return handleDirectTranscribe(request, env, session.userId);
@@ -216,12 +227,17 @@ async function route(request, env, ctx) {
   return fail("not_found", 404);
 }
 
+import { calendarAccess } from './calendar-manage.mjs';
+import { calendarMaintenance, enabled as calendarEnabled } from './calendar-sync.mjs';
+
 export default {
   async fetch(request, env, ctx) {
     try {
       // Every authorization decision below reads this; see setSharedProjectsMode.
       setSharedProjectsMode(env?.ACCOUNT_DB, sharedProjectsSwitch(env));
-      const response = await route(request, env, ctx);
+      const path = new URL(request.url).pathname;
+      const response = path.startsWith('/calendar-sync/') || path==='/account/v1/calendar-sync' || path.startsWith('/account/v1/calendar-sync/')
+        ? await calendarAccess(request, env, ctx) : await route(request, env, ctx);
       const headers = new Headers(response.headers);
       // A route that already said no-store keeps its own wording, so "private, no-store" survives
       // on the bytes a browser or an intermediary could otherwise keep. Anything else is replaced.
@@ -241,5 +257,6 @@ export default {
     // Its own catch: a database without the shared-projects tables must not stop transcription below.
     await purgeInvitations(env.ACCOUNT_DB).catch(error => console.error("account_invitation_purge_failed", error?.name ?? "Error"));
     await processPending(env);
+    if (calendarEnabled(env)) await calendarMaintenance(env);
   },
 };

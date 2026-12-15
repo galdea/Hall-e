@@ -97,6 +97,7 @@ struct AccountFeatures: Decodable, Equatable {
     /// name it, so the buttons simply are not there on an older coordinator.
     var shareLinks = false
     var mcp = false
+    var mcpOAuth = false
     var meetingPhotos = false
     var directCloudTranscription = false
     var sharedProjects = false
@@ -104,7 +105,7 @@ struct AccountFeatures: Decodable, Equatable {
 
     init(accountDeletion: Bool = false, lazyTranscripts: Bool = false, projectSync: Bool = false, recordingDelete: Bool = false, scheduleProtection: Bool = false, transcriptArchive: Bool = false, transcriptArchiveChunks: Bool = false,
          audioStorage: Bool = false, audioDelivery: Bool = false, recordingRequeue: Bool = false,
-         shareLinks: Bool = false, mcp: Bool = false, meetingPhotos: Bool = false,
+         shareLinks: Bool = false, mcp: Bool = false, mcpOAuth: Bool = false, meetingPhotos: Bool = false,
          directCloudTranscription: Bool = false, sharedProjects: Bool = false, idempotentInvitations: Bool = false) {
         self.accountDeletion = accountDeletion
         self.lazyTranscripts = lazyTranscripts
@@ -118,6 +119,7 @@ struct AccountFeatures: Decodable, Equatable {
         self.recordingRequeue = recordingRequeue
         self.shareLinks = shareLinks
         self.mcp = mcp
+        self.mcpOAuth = mcpOAuth
         self.meetingPhotos = meetingPhotos
         self.directCloudTranscription = directCloudTranscription
         self.sharedProjects = sharedProjects
@@ -128,7 +130,7 @@ struct AccountFeatures: Decodable, Equatable {
         enum Keys: String, CodingKey {
             case accountDeletion, lazyTranscripts, projectSync, recordingDelete, scheduleProtection, scheduleConflictOverride,
                  transcriptArchive, transcriptArchiveChunks, audioStorage, audioDelivery, recordingRequeue,
-                 shareLinks, mcp, meetingPhotos, directCloudTranscription, sharedProjects, idempotentInvitations
+                 shareLinks, mcp, mcpOAuth, meetingPhotos, directCloudTranscription, sharedProjects, idempotentInvitations
         }
         let c = try decoder.container(keyedBy: Keys.self)
         audioStorage = (try? c.decodeIfPresent(Bool.self, forKey: .audioStorage)) == true
@@ -136,6 +138,7 @@ struct AccountFeatures: Decodable, Equatable {
         recordingRequeue = (try? c.decodeIfPresent(Bool.self, forKey: .recordingRequeue)) == true
         shareLinks = (try? c.decodeIfPresent(Bool.self, forKey: .shareLinks)) == true
         mcp = (try? c.decodeIfPresent(Bool.self, forKey: .mcp)) == true
+        mcpOAuth = (try? c.decodeIfPresent(Bool.self, forKey: .mcpOAuth)) == true
         meetingPhotos = (try? c.decodeIfPresent(Bool.self, forKey: .meetingPhotos)) == true
         directCloudTranscription = (try? c.decodeIfPresent(Bool.self, forKey: .directCloudTranscription)) == true
         sharedProjects = (try? c.decodeIfPresent(Bool.self, forKey: .sharedProjects)) == true
@@ -527,6 +530,18 @@ enum AccountAgendaError: LocalizedError {
             if code == "provider_not_allowed" {
                 return PublicUICopy.text("Cloud transcription is not enabled for that provider on your Imba Context service.",
                                          "La transcripción en la nube no está habilitada para ese proveedor en tu servicio de Imba Context.")
+            }
+            if ["consent_expired", "consent_not_found"].contains(code) {
+                return PublicUICopy.text("This authorization request expired. Start the connection again from your AI tool.",
+                                         "Esta solicitud de autorización caducó. Inicia la conexión de nuevo desde tu herramienta de IA.")
+            }
+            if ["consent_already_decided", "consent_used"].contains(code) {
+                return PublicUICopy.text("This authorization request has already been answered.",
+                                         "Esta solicitud de autorización ya fue respondida.")
+            }
+            if code == "unsupported_scope" {
+                return PublicUICopy.text("This tool requested an unsupported scope.",
+                                         "Esta herramienta solicitó un alcance no compatible.")
             }
             return PublicUICopy.text("The account service returned HTTP \(status) (\(code)).", "El servicio de cuentas devolvió HTTP \(status) (\(code)).")
         case .invalidResponse: return PublicUICopy.text("Unexpected response from the account service.", "Respuesta inesperada del servicio de cuentas.")

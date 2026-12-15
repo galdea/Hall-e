@@ -87,7 +87,7 @@ enum NotificationCopy {
             ? PublicUICopy.text(
                 "Recording will stop in \(confirmationSeconds) seconds unless you keep recording or speech resumes.",
                 "La grabación se detendrá en \(confirmationSeconds) segundos, salvo que sigas grabando o vuelva a escucharse voz.")
-            : PublicUICopy.text("Stop or keep recording.", "Detén o sigue grabando.")
+            : PublicUICopy.text("Are you still in the meeting? Stop or keep recording.", "¿Sigues en la reunión? Detén o sigue grabando.")
         return lead + tail
     }
 

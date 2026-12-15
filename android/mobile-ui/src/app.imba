@@ -306,13 +306,23 @@ tag ic-share-sheet
 						<button.option type='button' @click=run(do(m) model.shareMarkdown(m))>
 							<ic-icon name='share'>
 							<span.option-text>
-								<span.option-name> 'Compartir archivo .md'
+								<span.option-name> 'Compartir .md'
 								<span.option-detail> 'Transcripción y contexto en un archivo'
 					if model.transcriptCopyAvailable(ui.shareFor)
 						<button.option type='button' @click=run(do(m) model.copyTranscript(m))>
 							<ic-icon name='copy'>
 							<span.option-text>
 								<span.option-name> 'Copiar transcripción'
+					if model.saveMarkdownAvailable(ui.shareFor)
+						<button.option type='button' @click=run(do(m) model.saveMarkdown(m))>
+							<ic-icon name='download'>
+							<span.option-text>
+								<span.option-name> 'Guardar .md'
+					if model.shareLinkAvailable(ui.shareFor)
+						<button.option type='button' @click=run(do(m) model.shareLink(m))>
+							<ic-icon name='link'>
+							<span.option-text>
+								<span.option-name> 'Compartir enlace'
 					if model.can(ui.shareFor,'SHARE_AUDIO')
 						<button.option type='button' @click=run(do(m) model.send('shareAudio',{id:m.id}))>
 							<ic-icon name='share'>
@@ -373,7 +383,7 @@ tag ic-meetings
 							if model.statusText(item)
 								<span.status-text> model.statusText(item)
 					<div.meeting-actions>
-						if model.shareMarkdownAvailable(item) or model.transcriptCopyAvailable(item)
+						if model.shareAny(item)
 							<button.icon-button aria-label="Compartir {item.title}" @click=share(item)>
 								<ic-icon name='share'>
 						if !model.remoteCalendar(item)
@@ -437,7 +447,7 @@ tag halle-app
 		go('calendar')
 		model.requestRange!
 	def shareAny m
-		m and (model.shareMarkdownAvailable(m) or model.transcriptCopyAvailable(m) or model.can(m,'SHARE_AUDIO') or model.can(m,'SHARE_PARTIAL_FILE'))
+		model.shareAny(m)
 	# The recording this screen just finished, if the screen is still the one that made it.
 	def saved
 		(ui.page == 'record' and !data.active and model.chosen!) ? model.chosen! : null

@@ -35,6 +35,15 @@ export function shareMarkdown(m){if(shareMarkdownAvailable(m))send('shareMarkdow
 export const transcriptCopyAvailable = m =>
   Boolean(m?.hasTranscript || m?.hasPhoneTranscriptText || m?.hasAccountTranscript) && !data.preview && Boolean(data.hallEAccount?.signedIn);
 export function copyTranscript(m){if(transcriptCopyAvailable(m))send('copyTranscript',{id:m.id});}
+export const saveMarkdownAvailable = m => shareMarkdownAvailable(m);
+export function saveMarkdown(m){if(saveMarkdownAvailable(m))send('saveMarkdown',{id:m.id});}
+export const shareLinkAvailable = m =>
+  Boolean(m?.hasAccountTranscript) && !data.preview && Boolean(data.hallEAccount?.signedIn) && Boolean(data.hallEAccount?.shareLinks);
+export function shareLink(m){if(shareLinkAvailable(m))send('shareLink',{id:m.id});}
+export const shareAny = m => Boolean(m && (
+  shareMarkdownAvailable(m) || transcriptCopyAvailable(m) || saveMarkdownAvailable(m) ||
+  shareLinkAvailable(m) || can(m,'SHARE_AUDIO') || can(m,'SHARE_PARTIAL_FILE')
+));
 const freshUI = () => ({page:'home',date:dateKey(new Date()),eventActionDay:null,calendarView:'month',detailId:null,returnPage:'home',title:'',project:'',accountProject:null,newRecordProject:false,recordProjectName:'',scheduledDate:dateKey(new Date()),scheduledTime:'14:00',starting:false,pendingDelete:null,pendingRemove:null,deleted:[],message:'',newProject:false,projectName:'',screenClipCount:0,shareFor:null,sharedProjectId:null,sharedProjectName:'',sharedProjectOwnerId:null,sharedInviteEmail:'',teamSelected:[],teamBatch:null,teamReceipts:[],teamWarning:'',sharedInviteRole:'member',sharedInviteScope:'from_join',sharedInviteItems:[],sharedApproval:false,sharedAcceptOpen:false,sharedAcceptToken:'',sharedItemOpen:false,sharedItemKind:'stakeholder_interview',sharedItemTitle:'',sharedItemQuote:'',sharedLeaveOpen:false,sharedTransferUserId:''});
 export const ui = freshUI();
 export const data = {hallEAccount:null,calendarAccounts:[],meetings:[],projects:[],active:null,paired:false,staging:false,calendarPermission:false,notificationsAllowed:true,preview:false,error:null,today:dateKey(new Date()),reminderMinutes:10,agenda:null,remoteAgendaState:null,accountAgendaState:null,recordProjects:null,speechLanguage:'es',phoneTranscription:false,cloudAutoTranscription:false,transcriptionUnknown:false,sharedProjectsServerEnabled:false,localSharedProjectsPreview:false,sharedProjectsEnabled:false,sharedProject:null,projectInbox:null,sharedInvitationCreated:null,meetingVisibility:null};

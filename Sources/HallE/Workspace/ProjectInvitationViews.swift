@@ -16,6 +16,7 @@ struct InvitationLinkServices {
     var preview: (String) async throws -> PendingProjectInvitation
     var accept: (String) async throws -> AcceptInvitationResponse
     var joined: (AcceptInvitationResponse) -> Void = { _ in }
+    var openProject: (AcceptInvitationResponse) -> Void = { _ in }
 
     static var live: InvitationLinkServices {
         let model = AccountAgendaModel.shared
@@ -42,9 +43,14 @@ struct InvitationLinkServices {
                     session: model.contextTransportSession
                 )
             },
-            joined: { result in
+            joined: { _ in
                 Task {
                     await ProjectInvitationsCenter.shared.refresh(force: true)
+                    await SharedWithMeLibrary.shared.refresh(force: true)
+                }
+            },
+            openProject: { result in
+                Task {
                     await SharedWithMeLibrary.shared.showAfterJoining(ownerUserId: result.ownerUserId,
                                                                       projectId: result.projectId)
                 }
@@ -59,8 +65,11 @@ struct InvitationLinkServices {
 @Observable
 final class InvitationLinkModel {
     private(set) var flow: InvitationLinkFlow
+    private(set) var joinedResult: AcceptInvitationResponse?
     @ObservationIgnored private let services: InvitationLinkServices
     @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var joinedEmail: String?
+    @ObservationIgnored private var didOpenJoinedProject = false
     /// The request in flight, so a test can wait for it.
     @ObservationIgnored private(set) var work: Task<Void, Never>?
 
@@ -76,6 +85,14 @@ final class InvitationLinkModel {
     /// The person pressed "Unirme".
     func confirm() { run(flow.handle(.confirmPressed)) }
     func retry() { run(flow.handle(.retryPressed)) }
+
+    /// Focuses the joined project once when opening or closing the panel, provided the same account is still signed in.
+    func openJoinedProjectIfNeeded() {
+        guard !didOpenJoinedProject, let result = joinedResult, services.isSignedIn(),
+              services.signedInEmail()?.lowercased() == joinedEmail else { return }
+        didOpenJoinedProject = true
+        services.openProject(result)
+    }
 
     private func run(_ effect: InvitationLinkFlow.Effect) {
         switch effect {
@@ -101,6 +118,9 @@ final class InvitationLinkModel {
             work = Task { [services] in
                 do {
                     let result = try await services.accept(token)
+                    self.joinedResult = result
+                    self.joinedEmail = services.signedInEmail()?.lowercased()
+                    self.didOpenJoinedProject = false
                     _ = self.flow.handle(.acceptSucceeded(needsApproval: result.status == .pendingApproval))
                     services.joined(result)
                 } catch {
@@ -113,8 +133,9 @@ final class InvitationLinkModel {
 
 /// The window an invitation link opens. Showing it never joins anything.
 @MainActor
-final class InvitationLinkWindowController: NSWindowController {
+final class InvitationLinkWindowController: NSWindowController, NSWindowDelegate {
     static let shared = InvitationLinkWindowController()
+    private var activeModel: InvitationLinkModel?
 
     private init() { super.init(window: nil) }
 
@@ -127,7 +148,15 @@ final class InvitationLinkWindowController: NSWindowController {
 
     private func present(_ flow: InvitationLinkFlow) {
         let model = InvitationLinkModel(flow: flow, services: .live)
-        let root = InvitationLinkCard(model: model) { [weak self] in self?.close() }
+        activeModel = model
+        let root = InvitationLinkCard(
+            model: model,
+            openProject: { [weak self, weak model] in
+                model?.openJoinedProjectIfNeeded()
+                self?.close()
+            },
+            close: { [weak self] in self?.close() }
+        )
         if window == nil {
             let window = NSWindow(
                 contentRect: NSRect(x: 0, y: 0, width: 460, height: 300),
@@ -136,18 +165,26 @@ final class InvitationLinkWindowController: NSWindowController {
                 defer: false
             )
             window.isReleasedWhenClosed = false
+            window.delegate = self
             window.center()
             self.window = window
         }
+        window?.delegate = self
         window?.title = PublicUICopy.text("Project invitation", "Invitación a un proyecto")
         window?.contentView = NSHostingView(rootView: root)
         showWindow(nil)
         window?.makeKeyAndOrderFront(nil)
     }
+
+    func windowWillClose(_ notification: Notification) {
+        activeModel?.openJoinedProjectIfNeeded()
+        activeModel = nil
+    }
 }
 
 struct InvitationLinkCard: View {
     let model: InvitationLinkModel
+    var openProject: (() -> Void)? = nil
     let close: () -> Void
     @State private var accountModel = AccountAgendaModel.shared
 
@@ -199,6 +236,7 @@ struct InvitationLinkCard: View {
                         "Un administrador de \(project) tiene que aprobarte antes de que puedas verlo. No tienes que hacer nada más."
                     ))
                     .foregroundStyle(Grafito.muted)
+                    buttons { Button(PublicUICopy.text("Close", "Cerrar")) { close() } }
                 } else {
                     header("checkmark.circle.fill",
                            PublicUICopy.text("You joined \(project)", "Te uniste a \(project)"))
@@ -206,8 +244,18 @@ struct InvitationLinkCard: View {
                                            "Ya eres parte del proyecto. Lo encuentras en Proyectos, en Compartidos conmigo."))
                         .fixedSize(horizontal: false, vertical: true)
                         .foregroundStyle(Grafito.muted)
+                    buttons {
+                        Button(PublicUICopy.text("Close", "Cerrar")) { close() }
+                        Button(PublicUICopy.text("Open project", "Abrir proyecto")) {
+                            if let openProject { openProject() }
+                            else {
+                                model.openJoinedProjectIfNeeded()
+                                close()
+                            }
+                        }
+                        .buttonStyle(GrafitoAction())
+                    }
                 }
-                buttons { Button(PublicUICopy.text("Close", "Cerrar")) { close() } }
             case .failed(let failure):
                 header("exclamationmark.triangle", failure.title)
                 Text(verbatim: failure.detail)

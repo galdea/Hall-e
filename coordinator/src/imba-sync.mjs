@@ -108,7 +108,7 @@ export async function applyVersionedMutation(db, userId, {
   return { applied: true, deduplicated: false, outboxId, revision: nextRevision };
 }
 
-export async function pullOutboxSince(db, actorUserId, scopeId, sinceRevision = 0, { ownerUserId = null } = {}) {
+export async function pullOutboxSince(db, actorUserId, scopeId, sinceRevision = 0, { ownerUserId = null, limit = null } = {}) {
   const authz = await resolveAuthorizedProjectCorpus(db, actorUserId, {
     ownerUserId,
     projectId: scopeId,
@@ -123,18 +123,27 @@ export async function pullOutboxSince(db, actorUserId, scopeId, sinceRevision = 
       scopeId,
       sinceRevision,
       latestRevision: sinceRevision,
+      hasMore: false,
       events: [],
       tombstones: [],
     };
   }
 
   const resolvedOwner = authz.ownerUserId;
-  const { results: rawEvents } = await db.prepare(
-    "SELECT id, event_type, payload_json, revision, created_at FROM imba_sync_outbox WHERE user_id=? AND scope_id=? AND revision > ? ORDER BY revision ASC"
+  const { results: allRawEvents } = await db.prepare(
+    "SELECT id, event_type, payload_json, revision, created_at, acked_at FROM imba_sync_outbox WHERE user_id=? AND scope_id=? AND revision > ? ORDER BY revision ASC"
   ).bind(resolvedOwner, scopeId, sinceRevision).all();
+
+  const boundedLimit = Number.isSafeInteger(limit) && limit > 0 ? Math.min(limit, 500) : null;
+  const hasMore = boundedLimit !== null && allRawEvents.length > boundedLimit;
+  const rawEvents = hasMore ? allRawEvents.slice(0, boundedLimit) : allRawEvents;
+  const maxEventRev = rawEvents.reduce((acc, row) => Math.max(acc, Number(row.revision)), sinceRevision);
+
   const { results: rawTombstones } = await db.prepare(
-    "SELECT entity_type, entity_id, deleted_at, revision FROM imba_sync_tombstones WHERE user_id=? AND scope_id=? AND revision > ? ORDER BY revision ASC"
-  ).bind(resolvedOwner, scopeId, sinceRevision).all();
+    hasMore
+      ? "SELECT entity_type, entity_id, deleted_at, revision FROM imba_sync_tombstones WHERE user_id=? AND scope_id=? AND revision > ? AND revision <= ? ORDER BY revision ASC"
+      : "SELECT entity_type, entity_id, deleted_at, revision FROM imba_sync_tombstones WHERE user_id=? AND scope_id=? AND revision > ? ORDER BY revision ASC"
+  ).bind(...(hasMore ? [resolvedOwner, scopeId, sinceRevision, maxEventRev] : [resolvedOwner, scopeId, sinceRevision])).all();
 
   const parsedEvents = rawEvents.map(e => ({ ...e, payload: JSON.parse(e.payload_json) }));
   const events = authz.filterOutboxEvents(parsedEvents).filter(event =>
@@ -147,7 +156,7 @@ export async function pullOutboxSince(db, actorUserId, scopeId, sinceRevision = 
     timestamp: tb.deleted_at,
   }));
 
-  const latestRevision = rawEvents.reduce((acc, row) => Math.max(acc, Number(row.revision)), sinceRevision);
+  const latestRevision = rawTombstones.reduce((acc, row) => Math.max(acc, Number(row.revision)), maxEventRev);
   return {
     ok: true,
     scopeId,
@@ -159,8 +168,39 @@ export async function pullOutboxSince(db, actorUserId, scopeId, sinceRevision = 
     }),
     sinceRevision,
     latestRevision,
+    hasMore,
+    nextSinceRevision: latestRevision,
     events,
     tombstones,
+  };
+}
+
+export async function ackOutboxUpTo(db, actorUserId, scopeId, {
+  ownerUserId = null,
+  upToRevision,
+  nowIso = new Date().toISOString(),
+}) {
+  if (!Number.isSafeInteger(upToRevision) || upToRevision < 0) {
+    return { ok: false, status: 400, error: "invalid_revision" };
+  }
+  const authz = await resolveAuthorizedProjectCorpus(db, actorUserId, {
+    ownerUserId,
+    projectId: scopeId,
+    capability: "read",
+  });
+  if (!authz.allowed) {
+    return { ok: false, status: authz.status, error: authz.reason };
+  }
+  const res = await db.prepare(
+    "UPDATE imba_sync_outbox SET acked_at = COALESCE(acked_at, ?) WHERE user_id=? AND scope_id=? AND revision <= ? AND acked_at IS NULL"
+  ).bind(nowIso, authz.ownerUserId, scopeId, upToRevision).run();
+  return {
+    ok: true,
+    scopeId,
+    ownerUserId: authz.ownerUserId,
+    upToRevision,
+    ackedCount: Number(res.meta?.changes ?? 0),
+    ackedAt: nowIso,
   };
 }
 

@@ -71,7 +71,7 @@ struct AppPreferences {
     }
 
     static var autoRecordCalendarMeetings: Bool {
-        get { d.object(forKey: Key.autoRecordCalendarMeetings) as? Bool ?? false }
+        get { d.object(forKey: Key.autoRecordCalendarMeetings) as? Bool ?? true }
         set { d.set(newValue, forKey: Key.autoRecordCalendarMeetings) }
     }
 

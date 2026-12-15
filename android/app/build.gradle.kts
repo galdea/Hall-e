@@ -57,8 +57,8 @@ android {
         manifestPlaceholders["accountHost"] = accountLinkHost
         minSdk = 31
         targetSdk = 36
-        versionCode = 12
-        versionName = "0.4.5"
+        versionCode = 13
+        versionName = "0.4.6"
         buildConfigField("boolean", "STAGING", staging.toString())
         buildConfigField("String", "ACCOUNT_ORIGIN", "\"$packagedAccountOrigin\"")
         // A plain Instrumentation (androidTest), so the test APK needs no runner library.

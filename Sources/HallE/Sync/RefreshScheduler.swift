@@ -12,6 +12,7 @@ final class RefreshScheduler {
     static let shared = RefreshScheduler()
 
     private var timer: Timer?
+    private var protectionTimer: Timer?
     private let pathMonitor = NWPathMonitor()
     private var isOnline = true
     private var started = false
@@ -23,6 +24,12 @@ final class RefreshScheduler {
         started = true
 
         scheduleTimer()
+        protectionTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard self?.isOnline == true, !DebugFixtures.isActive else { return }
+                await CalendarProtectionManager.shared.checkChanges()
+            }
+        }
         NotificationCenter.default.addObserver(forName: .EKEventStoreChanged, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
                 guard MacCalendarProvider.enabled else { return }

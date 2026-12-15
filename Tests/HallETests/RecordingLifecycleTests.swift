@@ -27,6 +27,24 @@ struct RecordingLifecycleTests {
 
     private let start = Date(timeIntervalSince1970: 1_800_000_000)
 
+    @MainActor @Test func existingAutoStopPreferenceCannotStopOnSilence() {
+        let old = AppPreferences.silenceAutoStopEnabled
+        defer { AppPreferences.silenceAutoStopEnabled = old }
+        AppPreferences.silenceAutoStopEnabled = true
+        var state = RecordingLifecycleState(startedAt: start)
+        var policy = RecordingService.shared.lifecyclePolicy
+        policy.silenceEnabled = true
+        policy.silenceDuration = 20
+        policy.scheduledEndEnabled = false
+        #expect(!policy.silenceAutoStop)
+        for second in 0...80 {
+            let actions = state.observe(now: start.addingTimeInterval(Double(second)), audioPowerDB: -70,
+                                        sourceActive: nil, policy: policy)
+            if second == 20 { #expect(actions == [.promptForSilence]) }
+            if second > 20 { #expect(actions.isEmpty) }
+        }
+    }
+
     @MainActor @Test func delayedProcessingDoesNotRecreateDeletedRecordings() async {
         let event = Self.event(start: start, duration: 60)
         var session = RecordingSession(event: event, notePath: nil)

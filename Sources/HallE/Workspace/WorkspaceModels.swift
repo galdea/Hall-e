@@ -378,6 +378,8 @@ struct AttentionItem: Identifiable, Hashable {
     let title: String
     let detail: String
     let selection: WorkspaceSelection?
+    var retrySessionID: UUID? = nil
+    var isProcessing: Bool = false
 }
 
 enum ProjectActivityKind: String {
@@ -729,12 +731,8 @@ final class WorkspaceViewModel {
                                                     "Asigna esta reunión a un proyecto."),
                           selection: .meeting($0.dedupKey))
         }
-        result += recordings.filter { $0.transcriptStatus == .failed }.map {
-            AttentionItem(id: "transcript-\($0.id)", kind: .transcription, severity: .error,
-                          title: $0.eventTitle,
-                          detail: PublicUICopy.text("Transcription failed. Audio remains safe on this Mac.",
-                                                    "La transcripción falló. El audio sigue a salvo en este Mac."),
-                          selection: .recording($0.id))
+        result += Self.transcriptionAttentionItems(from: recordings) { sessionID in
+            RecordingCoordinator.isProcessing(sessionID: sessionID)
         }
         if let error = appState.lastSyncError, !appState.accounts.isEmpty {
             result.append(AttentionItem(id: "sync", kind: .sync, severity: .error,
@@ -743,6 +741,65 @@ final class WorkspaceViewModel {
                                         detail: error, selection: nil))
         }
         return result.sorted { $0.severity > $1.severity }
+    }
+
+    /// Deduplicates failed transcription notices by recording ID and exposes a
+    /// direct Retry action only when `MeetingTranscriptionAction` permits it
+    /// (never for ambiguous billing / already-queued jobs).
+    static func transcriptionAttentionItems(
+        from recordings: [RecordingSession],
+        hasPlayableAudio: (RecordingSession) -> Bool = { $0.hasPlayableAudio },
+        isProcessing: (UUID) -> Bool
+    ) -> [AttentionItem] {
+        var seen = Set<UUID>()
+        var items: [AttentionItem] = []
+        for session in recordings where session.transcriptStatus == .failed {
+            guard seen.insert(session.id).inserted else { continue }
+            let processing = isProcessing(session.id)
+            let action = MeetingTranscriptionAction.evaluate(
+                isFinished: session.isFinished,
+                hasAudio: hasPlayableAudio(session),
+                job: session.transcriptionJob ?? .legacy(status: session.transcriptStatus),
+                isProcessing: processing || session.transcriptStatus == .inProgress,
+                isTextOnly: session.isTextOnly,
+                isAudioPruned: session.wasAudioPruned
+            )
+            let detail: String
+            let retrySessionID: UUID?
+            let inFlight: Bool
+            switch action {
+            case .transcribe:
+                detail = PublicUICopy.text("Transcription failed. Audio remains safe on this Mac.",
+                                           "La transcripción falló. El audio sigue a salvo en este Mac.")
+                retrySessionID = session.id
+                inFlight = false
+            case .unavailable(.processing):
+                detail = PublicUICopy.text("This recording is already queued or being transcribed.",
+                                           "Esta grabación ya está en cola o se está transcribiendo.")
+                retrySessionID = nil
+                inFlight = true
+            case .unavailable(.providerReview):
+                detail = PublicUICopy.text("Review whether the last upload completed before retrying.",
+                                           "Revisa si el último envío se completó antes de reintentar.")
+                retrySessionID = nil
+                inFlight = false
+            default:
+                detail = action.help
+                retrySessionID = nil
+                inFlight = false
+            }
+            items.append(AttentionItem(
+                id: "transcript-\(session.id.uuidString)",
+                kind: .transcription,
+                severity: .error,
+                title: session.eventTitle,
+                detail: detail,
+                selection: .recording(session.id),
+                retrySessionID: retrySessionID,
+                isProcessing: inFlight
+            ))
+        }
+        return items
     }
 
     func badge(for route: WorkspaceRoute) -> Int {

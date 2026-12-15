@@ -153,7 +153,8 @@ final class RecordingService: NSObject {
         // takes effect the way the old inline timer check did.
         policy.scheduledEndEnabled = AppPreferences.stopRecordingAtScheduledEnd
         policy.silenceEnabled = AppPreferences.silenceDetectionEnabled
-        policy.silenceAutoStop = AppPreferences.silenceAutoStopEnabled
+        // A silence reminder must never stop capture without the user choosing Stop.
+        policy.silenceAutoStop = false
         policy.silenceDuration = AppPreferences.recordingSilenceSeconds
         policy.silencePromptTimeout = AppPreferences.recordingConfirmationSeconds
         return policy
@@ -728,7 +729,7 @@ final class RecordingService: NSObject {
                     self.noticeText = self.currentSession?.audioCaptureNotice
                 }
                 if self.silencePromptVisible {
-                    if AppPreferences.silenceAutoStopEnabled, let prompted = self.lifecycleState?.silencePromptedAt {
+                    if self.lifecyclePolicy.silenceAutoStop, let prompted = self.lifecycleState?.silencePromptedAt {
                         let remaining = max(0, Int(ceil(self.lifecyclePolicy.silencePromptTimeout - self.lifecycleNow.timeIntervalSince(prompted))))
                         self.silenceSecondsRemaining = remaining
                         self.noticeText = RecordingNoticeCopy.silenceCountdown(seconds: remaining)

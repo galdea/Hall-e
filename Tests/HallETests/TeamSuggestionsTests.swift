@@ -77,4 +77,20 @@ struct TeamSuggestionsTests {
         #expect(prefs.gmail(scope: "one") == nil)
         #expect(prefs.gmail(scope: "one", existingProject: true) == nil)
     }
+
+    @Test func contactSearchFiltersVisibleRowsWithoutClearingReviewedChoice() throws {
+        let rows = try TeamSuggestion.suggestions(
+            name: "Estudio Sur", aliases: "", projectID: nil,
+            agenda: [meeting("1"), meeting("2")], mail: mail, saved: [], excluded: []
+        )
+        var choice = TeamChoice()
+        choice.update(rows)
+        choice.choose(beto, true)
+        let filtered = TeamSuggestion.filter(rows, query: "ANA")
+        #expect(filtered.map(\.email) == [ana])
+        // Choice updates on the unfiltered list must keep reviewed selections across search typing.
+        choice.update(rows)
+        #expect(choice.selected == [ana, beto])
+        #expect(TeamSuggestion.filter(rows, query: "nadie").isEmpty)
+    }
 }

@@ -1,6 +1,7 @@
 package app.halle.companion
 
 import android.content.Context
+import android.content.Intent
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
@@ -16,6 +17,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.time.Instant
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
@@ -81,5 +83,61 @@ class OrbitaAgendaHostTest {
             window.copy(ranges=listOf(range.copy(end=range.end.plusSeconds(1)))))) {
             assertNull(OrbitaGoogleAgenda(app,other).cached(1001L))
         }
+    }
+
+    @Test fun orbitaShareBridgeExposesShareLinksSavesMdAndSharesCachedLinkWithoutPublishingLocal() {
+        val session = FixtureSignedInMainActivity.seed(app)
+        val cal = AccountCalendar(app, session)
+        cal.refreshFeatures { _, _, _, _ ->
+            JSONObject().put("userId", session.userId).put("features", JSONObject()
+                .put("transcriptArchive", true)
+                .put("shareLinks", true))
+        }
+        val recId = UUID.randomUUID().toString()
+        val shareUrl = "https://notas.example/s/0123456789abcdefghijklmnopqrstuvwxyzABCDEFG"
+        cal.shareLinks.create(id, recId, "UTC") { _, _, _, _ ->
+            JSONObject().put("shareId", "sh_cached").put("url", shareUrl).put("expiresAt", System.currentTimeMillis() + 86_400_000L)
+        }
+        val row = JSONObject().put("id", id).put("title", "Reunión de equipo")
+            .put("startAt", date + "T12:00:00Z").put("endAt", date + "T13:00:00Z")
+            .put("recordings", JSONArray().put(JSONObject()
+                .put("id", recId)
+                .put("status", "completed")
+                .put("transcriptAvailable", true)
+                .put("transcript", "Transcripción lista.")))
+        app.getSharedPreferences("private-calendar-${session.scope}", Context.MODE_PRIVATE).edit()
+            .putString("snapshot", JSONArray().put(row).toString()).commit()
+        val localMeeting = MobileMeetingStore(app, personalOwnerScope = session.scope)
+            .createDraft("Local solamente", adHoc = true)
+        val ctrl = Robolectric.buildActivity(FixtureSignedInMainActivity::class.java).setup()
+        try {
+            val host = ctrl.get()
+            val web = views(host.window.decorView).filterIsInstance<WebView>().single()
+            val page = shadowOf(web)
+            page.webViewClient.onPageFinished(web, web.url)
+            val bridge = page.getJavascriptInterface("HallENative") as MainActivity.Bridge
+            waitFor { page.lastEvaluatedJavascript?.contains("\"shareLinks\":true") == true }
+
+            // Local-only meeting must never silently publish or open a share chooser on shareLink.
+            bridge.dispatch("shareLink", JSONObject().put("id", localMeeting.id).toString())
+            waitFor { page.lastEvaluatedJavascript?.contains("todavía no está en tu cuenta") == true }
+            assertNull(shadowOf(host).peekNextStartedActivity())
+
+            // Synced meeting with cached local share link opens ACTION_CHOOSER directly with the URL.
+            bridge.dispatch("shareLink", JSONObject().put("id", "account-meeting:$id").toString())
+            waitFor { shadowOf(host).peekNextStartedActivity() != null }
+            val linkChooser = shadowOf(host).nextStartedActivity
+            assertEquals(Intent.ACTION_CHOOSER, linkChooser.action)
+            @Suppress("DEPRECATION")
+            val linkSend = linkChooser.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
+            assertEquals(shareUrl, linkSend?.getStringExtra(Intent.EXTRA_TEXT))
+
+            // saveMarkdown opens ACTION_CREATE_DOCUMENT for the meeting transcript.
+            bridge.dispatch("saveMarkdown", JSONObject().put("id", "account-meeting:$id").toString())
+            waitFor { shadowOf(host).peekNextStartedActivity() != null }
+            val saveIntent = shadowOf(host).nextStartedActivity
+            assertEquals(Intent.ACTION_CREATE_DOCUMENT, saveIntent.action)
+            assertEquals("text/markdown", saveIntent.type)
+        } finally { ctrl.pause().stop().destroy() }
     }
 }

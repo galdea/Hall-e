@@ -32,7 +32,13 @@ import {
 } from "./account-invitations.mjs";
 import { accountJSON } from "./account-meetings.mjs";
 import { normalizedEmail } from "./account-auth.mjs";
-import { ADAPTER_CAPABILITIES, createAdapterRegistry } from "./imba-adapters.mjs";
+import {
+  ADAPTER_CAPABILITIES,
+  createAdapterRegistry,
+  listProjectEvidence,
+  listSourceBindings,
+  revokeEvidenceItem,
+} from "./imba-adapters.mjs";
 import { parseExplicitItemIds, resolveAuthorizedProjectCorpus } from "./imba-authz.mjs";
 import {
   createContextItem,
@@ -58,6 +64,9 @@ import {
 import {
   approveContextRevision,
   buildPlannerDraft,
+  listContextRevisions,
+  rejectContextRevision,
+  revokeContextRevision,
   saveAndReviewContextRevision,
 } from "./imba-planner.mjs";
 import { accountProofTag, consumeRateLimit } from "./account-auth.mjs";
@@ -69,15 +78,17 @@ import {
   exportContextMarkdown,
   getMeetingVisibility,
   getProjectAutoShare,
+  listPublishedMeetings,
   normalizeMeetingId,
   previewPublicationAudience,
   publishMeeting,
   queryPrivateAIContext,
   readPublishedMeeting,
+  revokePublication,
   setMeetingVisibility,
   setProjectAutoShare,
 } from "./imba-publication.mjs";
-import { applyVersionedMutation, pullOutboxSince, recordTombstone } from "./imba-sync.mjs";
+import { ackOutboxUpTo, applyVersionedMutation, pullOutboxSince, recordTombstone } from "./imba-sync.mjs";
 import {
   renderWhatsAppFindingsMarkdown,
   syncLinkedWhatsAppChat,
@@ -679,6 +690,12 @@ async function handleProjectSubroutes(request, env, userId, projectId, action, r
   if (action === "publications") {
     if (!defaults.explicitPublication) return fail("publication_disabled", 403);
     if (rest.length === 0) {
+      if (request.method === "GET") {
+        const ownerUserId = url.searchParams.get("ownerUserId") || null;
+        const res = await listPublishedMeetings(db, userId, { ownerUserId, projectId });
+        if (!res.ok) return contextAccessFail(res.error, res.status ?? accessErrorStatus(res.error), projectId);
+        return accountJSON(res, 200);
+      }
       if (request.method !== "POST") return fail("method_not_allowed", 405);
       const parsed = await readJsonObject(request);
       if (!parsed.ok) return parsed.response;
@@ -700,22 +717,77 @@ async function handleProjectSubroutes(request, env, userId, projectId, action, r
         audienceMemberIds: Array.isArray(body.audienceMemberIds) ? body.audienceMemberIds : [],
         mediaFields: body.mediaFields && typeof body.mediaFields === "object" ? body.mediaFields : null,
         publishedBy: userId,
+        dedupe: body.dedupe === true,
       });
       if (!res.ok) return contextAccessFail(res.error, res.status ?? (res.error === "project_not_found" ? 404 : 400), projectId);
-      return accountJSON(res, 201);
+      return accountJSON(res, res.deduplicated ? 200 : 201);
     }
 
     if (rest.length === 1) {
-      if (request.method !== "GET") return fail("method_not_allowed", 405);
       const ownerUserId = url.searchParams.get("ownerUserId") || null;
-      const res = await readPublishedMeeting(db, userId, { ownerUserId, projectId, publicationId: rest[0] });
-      if (!res.ok) {
-        const status = res.status ?? (["publication_not_found", "project_not_found"].includes(res.error) ? 404 : 403);
-        return contextAccessFail(res.error, status, projectId);
+      if (request.method === "GET") {
+        const res = await readPublishedMeeting(db, userId, { ownerUserId, projectId, publicationId: rest[0] });
+        if (!res.ok) {
+          const status = res.status ?? (["publication_not_found", "project_not_found"].includes(res.error) ? 404 : 403);
+          return contextAccessFail(res.error, status, projectId);
+        }
+        return accountJSON(res, 200);
       }
+      if (request.method === "DELETE") {
+        const res = await revokePublication(db, userId, { ownerUserId, projectId, publicationId: rest[0] });
+        if (!res.ok) return contextAccessFail(res.error, res.status ?? 404, projectId);
+        return accountJSON(res, 200);
+      }
+      return fail("method_not_allowed", 405);
+    }
+
+    if (rest.length === 2 && rest[1] === "revoke") {
+      if (request.method !== "POST") return fail("method_not_allowed", 405);
+      const parsed = await readJsonObject(request);
+      if (!parsed.ok) return parsed.response;
+      const ownerUserId = typeof parsed.body.ownerUserId === "string" && parsed.body.ownerUserId ? parsed.body.ownerUserId : null;
+      const res = await revokePublication(db, userId, { ownerUserId, projectId, publicationId: rest[0] });
+      if (!res.ok) return contextAccessFail(res.error, res.status ?? 404, projectId);
       return accountJSON(res, 200);
     }
     return fail("not_found", 404);
+  }
+
+  if (action === "evidence") {
+    if (!defaults.sharedProjects) return fail("shared_projects_disabled", 403);
+    if (rest.length === 0) {
+      if (request.method !== "GET") return fail("method_not_allowed", 405);
+      const ownerUserId = url.searchParams.get("ownerUserId") || null;
+      const bindingId = url.searchParams.get("bindingId") || null;
+      const res = await listProjectEvidence(db, userId, { ownerUserId, projectId, bindingId });
+      if (!res.ok) return contextAccessFail(res.error, res.status ?? accessErrorStatus(res.error), projectId);
+      return accountJSON(res, 200);
+    }
+    if (rest.length === 1 && request.method === "DELETE") {
+      const ownerUserId = url.searchParams.get("ownerUserId") || null;
+      const res = await revokeEvidenceItem(db, userId, { ownerUserId, projectId, evidenceId: rest[0] });
+      if (!res.ok) return contextAccessFail(res.error, res.status ?? 404, projectId);
+      return accountJSON(res, 200);
+    }
+    if (rest.length === 2 && rest[1] === "revoke" && request.method === "POST") {
+      const parsed = await readJsonObject(request);
+      if (!parsed.ok) return parsed.response;
+      const ownerUserId = typeof parsed.body.ownerUserId === "string" && parsed.body.ownerUserId ? parsed.body.ownerUserId : null;
+      const res = await revokeEvidenceItem(db, userId, { ownerUserId, projectId, evidenceId: rest[0] });
+      if (!res.ok) return contextAccessFail(res.error, res.status ?? 404, projectId);
+      return accountJSON(res, 200);
+    }
+    return fail("not_found", 404);
+  }
+
+  if (action === "revisions" && rest.length === 0) {
+    if (!defaults.plannerReview) return fail("planner_disabled", 403);
+    if (request.method !== "GET") return fail("method_not_allowed", 405);
+    const ownerUserId = url.searchParams.get("ownerUserId") || null;
+    const sessionId = url.searchParams.get("sessionId") || null;
+    const res = await listContextRevisions(db, userId, { ownerUserId, projectId, sessionId });
+    if (!res.ok) return contextAccessFail(res.error, res.status ?? accessErrorStatus(res.error), projectId);
+    return accountJSON(res, 200);
   }
 
   if (action === "export" && rest.length === 0) {
@@ -761,8 +833,11 @@ async function handleSyncRoutes(request, env, userId, scopeId, action, rest, url
     const rawSince = url.searchParams.get("since") ?? url.searchParams.get("sinceRevision") ?? "0";
     const sinceRevision = Number(rawSince);
     if (!Number.isSafeInteger(sinceRevision) || sinceRevision < 0) return fail("invalid_since_revision", 400);
+    const rawLimit = url.searchParams.get("limit");
+    const limit = rawLimit !== null ? Number(rawLimit) : null;
+    if (limit !== null && (!Number.isSafeInteger(limit) || limit < 1)) return fail("invalid_limit", 400);
 
-    const delta = await pullOutboxSince(db, userId, scopeId, sinceRevision, { ownerUserId });
+    const delta = await pullOutboxSince(db, userId, scopeId, sinceRevision, { ownerUserId, limit });
     if (!delta.ok) {
       if (delta.error === "membership_pending_approval") {
         return accountJSON({ error: delta.error, purgeCaches: true, projectId: scopeId }, 403);
@@ -770,6 +845,18 @@ async function handleSyncRoutes(request, env, userId, scopeId, action, rest, url
       return contextAccessFail(delta.error, delta.status ?? accessErrorStatus(delta.error), scopeId);
     }
     return accountJSON(delta, 200);
+  }
+
+  if (action === "ack") {
+    if (request.method !== "POST") return fail("method_not_allowed", 405);
+    const parsed = await readJsonObject(request);
+    if (!parsed.ok) return parsed.response;
+    const body = parsed.body;
+    const ownerUserId = typeof body.ownerUserId === "string" && body.ownerUserId ? body.ownerUserId : null;
+    const upToRevision = Number(body.upToRevision ?? body.revision);
+    const res = await ackOutboxUpTo(db, userId, scopeId, { ownerUserId, upToRevision });
+    if (!res.ok) return contextAccessFail(res.error, res.status ?? accessErrorStatus(res.error), scopeId);
+    return accountJSON(res, 200);
   }
 
   if (action === "mutations") {
@@ -869,6 +956,15 @@ async function handlePlannerRoutes(request, env, userId, target, action, rest) {
 
   if (target === "revisions") {
     if (action === undefined && rest.length === 0) {
+      if (request.method === "GET") {
+        const url = new URL(request.url);
+        const projectId = url.searchParams.get("projectId") || null;
+        const ownerUserId = url.searchParams.get("ownerUserId") || null;
+        const sessionId = url.searchParams.get("sessionId") || null;
+        const res = await listContextRevisions(db, userId, { ownerUserId, projectId, sessionId });
+        if (!res.ok) return contextAccessFail(res.error, res.status ?? accessErrorStatus(res.error), projectId || "");
+        return accountJSON(res, 200);
+      }
       if (request.method !== "POST") return fail("method_not_allowed", 405);
       const parsed = await readJsonObject(request);
       if (!parsed.ok) return parsed.response;
@@ -887,11 +983,19 @@ async function handlePlannerRoutes(request, env, userId, target, action, rest) {
         summaryMd: String(body.summaryMd ?? ""),
         planner: body.planner ?? {},
         decisionsAudit: body.decisionsAudit ?? {},
+        dedupe: body.dedupe === true,
       });
-      return accountJSON(saved, 201);
+      return accountJSON(saved, saved.deduplicated ? 200 : 201);
     }
 
     if (action && rest.length === 0) {
+      if (request.method === "DELETE") {
+        const url = new URL(request.url);
+        const ownerUserId = url.searchParams.get("ownerUserId") || null;
+        const res = await revokeContextRevision(db, userId, action, { ownerUserId });
+        if (!res.ok) return contextAccessFail(res.error, res.status ?? 404, "");
+        return accountJSON(res, 200);
+      }
       if (request.method !== "GET") return fail("method_not_allowed", 405);
       const row = await db.prepare(
         "SELECT id, project_id, session_id, transcript_rev, stage, model_version, prompt_version, review_state, summary_md, planner_json, decisions_audit_json, revision, created_at, updated_at FROM imba_context_revisions WHERE user_id=? AND id=?"
@@ -915,14 +1019,36 @@ async function handlePlannerRoutes(request, env, userId, target, action, rest) {
       }, 200);
     }
 
+    if (action && rest.length === 1 && rest[0] === "reject") {
+      if (request.method !== "POST") return fail("method_not_allowed", 405);
+      const parsed = await readJsonObject(request);
+      if (!parsed.ok) return parsed.response;
+      const expectedRevision = Number.isSafeInteger(parsed.body.expectedRevision) ? parsed.body.expectedRevision : null;
+      const outcome = await rejectContextRevision(db, userId, action, { expectedRevision });
+      if (!outcome.ok) return fail(outcome.error, outcome.status ?? 404);
+      return accountJSON(outcome, 200);
+    }
+
+    if (action && rest.length === 1 && rest[0] === "revoke") {
+      if (request.method !== "POST") return fail("method_not_allowed", 405);
+      const parsed = await readJsonObject(request);
+      if (!parsed.ok) return parsed.response;
+      const ownerUserId = typeof parsed.body.ownerUserId === "string" && parsed.body.ownerUserId ? parsed.body.ownerUserId : null;
+      const outcome = await revokeContextRevision(db, userId, action, { ownerUserId });
+      if (!outcome.ok) return contextAccessFail(outcome.error, outcome.status ?? 404, "");
+      return accountJSON(outcome, 200);
+    }
+
     if (action && rest.length === 1 && rest[0] === "approve") {
       if (request.method !== "POST") return fail("method_not_allowed", 405);
       const parsed = await readJsonObject(request);
       if (!parsed.ok) return parsed.response;
+      const expectedRevision = Number.isSafeInteger(parsed.body.expectedRevision) ? parsed.body.expectedRevision : null;
       const outcome = await approveContextRevision(db, userId, action, {
         approvedSummaryMd: parsed.body.approvedSummaryMd ?? null,
+        expectedRevision,
       });
-      if (!outcome.ok) return fail(outcome.error, outcome.error === "revision_not_found" ? 404 : 400);
+      if (!outcome.ok) return fail(outcome.error, outcome.status ?? (outcome.error === "revision_not_found" ? 404 : 400));
 
       const revRow = await db.prepare(
         "SELECT project_id, session_id, summary_md FROM imba_context_revisions WHERE user_id=? AND id=?"
@@ -972,6 +1098,14 @@ async function handleAdapterRoutes(request, env, userId, target, action, rest) {
       capabilities: ADAPTER_CAPABILITIES,
       liveMailOAuthEnabled: env?.IMBA_LIVE_MAIL_OAUTH_ENABLED === "on",
     }, 200);
+  }
+
+  if (target === "bindings" && action === undefined && rest.length === 0) {
+    if (request.method !== "GET") return fail("method_not_allowed", 405);
+    const url = new URL(request.url);
+    const projectId = url.searchParams.get("projectId") || null;
+    const adapter = url.searchParams.get("adapter") || null;
+    return accountJSON(await listSourceBindings(db, userId, { projectId, adapter }), 200);
   }
 
   if (target === "github") {
@@ -1058,6 +1192,18 @@ async function handleAdapterRoutes(request, env, userId, target, action, rest) {
   }
 
   if (target === "mail") {
+    if (action === "discover" && rest.length === 0) {
+      if (request.method !== "POST") return fail("method_not_allowed", 405);
+      const parsed = await readJsonObject(request);
+      if (!parsed.ok) return parsed.response;
+      const res = registry.mail.discover(Array.isArray(parsed.body.candidates) ? parsed.body.candidates : [], {
+        env,
+        isFixture: false,
+      });
+      if (!res.ok) return accountJSON(res, res.status === "consent_required" ? 403 : 400);
+      return accountJSON(res, 200);
+    }
+
     if (action === "authorize" && rest.length === 0) {
       if (request.method !== "POST") return fail("method_not_allowed", 405);
       const parsed = await readJsonObject(request);
@@ -1096,6 +1242,11 @@ async function handleAdapterRoutes(request, env, userId, target, action, rest) {
         }
         throw error;
       }
+    }
+
+    if (action === "bindings" && rest.length === 1 && request.method === "GET") {
+      const res = await registry.mail.status(db, userId, rest[0]);
+      return res.ok ? accountJSON(res, 200) : fail(res.error, res.status ?? 404);
     }
 
     if (action === "bindings" && rest.length === 2) {

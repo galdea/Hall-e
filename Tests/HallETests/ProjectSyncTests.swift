@@ -227,8 +227,12 @@ private final class ProjectFixtureHTTP: URLProtocol {
     override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "projects.example.invalid" }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
+        guard let reply = Self.reply else {
+            client?.urlProtocol(self, didFailWithError: URLError(.cancelled))
+            return
+        }
         do {
-            let (status, data) = try Self.reply!(request)
+            let (status, data) = try reply(request)
             let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil,
                                            headerFields: ["Content-Type": "application/json"])!
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
@@ -266,6 +270,7 @@ private func requestBody(_ request: URLRequest) -> [String: Any] {
     let service: FakeProjectService
     let origin: URL
     private var vault: String?
+    private var sessions: [URLSession] = []
     private(set) var store: AliasStore
     private(set) var model: AccountAgendaModel
 
@@ -296,10 +301,12 @@ private func requestBody(_ request: URLRequest) -> [String: Any] {
     func build(directory: AliasStore?) -> AccountAgendaModel {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [ProjectFixtureHTTP.self]
+        let session = URLSession(configuration: config)
+        sessions.append(session)
         let built = AccountAgendaModel(
             preferences: prefs, cacheRoot: { self.root.appendingPathComponent("PrivateAgenda", isDirectory: true) },
             loadVault: { self.vault }, saveVault: { self.vault = $0 },
-            transport: URLSession(configuration: config), openURL: { _ in true }, packagedOrigin: nil,
+            transport: session, openURL: { _ in true }, packagedOrigin: nil,
             directory: directory,
             receipts: ProjectSyncReceiptStore(root: root.appendingPathComponent("Receipts", isDirectory: true)))
         built.endpoint = origin.absoluteString
@@ -341,6 +348,8 @@ private func requestBody(_ request: URLRequest) -> [String: Any] {
     }
 
     func tearDown() {
+        for session in sessions { session.invalidateAndCancel() }
+        sessions.removeAll()
         try? FileManager.default.removeItem(at: root)
         prefs.removePersistentDomain(forName: suite)
         ProjectFixtureHTTP.reply = nil

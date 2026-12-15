@@ -69,6 +69,21 @@ struct TeamSuggestion: Identifiable, Equatable {
             return $0.email < $1.email
         }
     }
+
+    /// Case- and diacritic-insensitive search across proposed contacts without disturbing `TeamChoice`.
+    static func filter(_ rows: [Self], query: String) -> [Self] {
+        let trimmed = query.folding(options: [.caseInsensitive, .diacriticInsensitive],
+                                    locale: Locale(identifier: "en_US_POSIX"))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return rows }
+        return rows.filter { row in
+            let name = row.name.folding(options: [.caseInsensitive, .diacriticInsensitive],
+                                        locale: Locale(identifier: "en_US_POSIX"))
+            let email = row.email.folding(options: [.caseInsensitive, .diacriticInsensitive],
+                                          locale: Locale(identifier: "en_US_POSIX"))
+            return name.contains(trimmed) || email.contains(trimmed)
+        }
+    }
 }
 
 struct TeamChoice: Equatable {

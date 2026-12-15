@@ -264,16 +264,17 @@ struct InvitationLinkFlowTests {
 @Suite("Project invitations · link card driver")
 @MainActor
 struct InvitationLinkModelTests {
-    final class Calls { var previews = 0; var accepts = 0; var joined = 0 }
+    final class Calls { var previews = 0; var accepts = 0; var joined = 0; var opened: [String] = [] }
 
     private func services(
         _ calls: Calls, signedIn: Bool = true,
+        signedInEmail: @escaping () -> String? = { "otra@x.example" },
         preview: Result<PendingProjectInvitation, ProjectContextClientError> = .success(invitation()),
         status: SharedProjectMembershipStatus = .active
     ) -> InvitationLinkServices {
         InvitationLinkServices(
             isSignedIn: { signedIn },
-            signedInEmail: { "otra@x.example" },
+            signedInEmail: signedInEmail,
             preview: { _ in calls.previews += 1; return try preview.get() },
             accept: { _ in
                 calls.accepts += 1
@@ -282,7 +283,8 @@ struct InvitationLinkModelTests {
                     status: status, historicalScope: .fromJoin, historyCutoffAt: nil, explicitItemIds: []
                 )
             },
-            joined: { _ in calls.joined += 1 }
+            joined: { _ in calls.joined += 1 },
+            openProject: { calls.opened.append($0.ownerUserId + "/" + $0.projectId) }
         )
     }
 
@@ -366,8 +368,32 @@ struct InvitationLinkModelTests {
         let model = InvitationLinkModel(flow: .brokenLink(), services: services(calls))
         model.arrive(); model.confirm(); model.retry()
         await model.work?.value
+        model.openJoinedProjectIfNeeded()
         #expect(model.state == .failed(.noLongerValid))
-        #expect(calls.previews == 0 && calls.accepts == 0)
+        #expect(calls.previews == 0 && calls.accepts == 0 && calls.opened.isEmpty)
+    }
+
+    @Test func closingOrOpeningAfterJoinFocusesProjectOnceAndGuardsAccountChange() async {
+        let calls = Calls()
+        var currentEmail: String? = "otra@x.example"
+        let model = InvitationLinkModel(
+            flow: InvitationLinkFlow(token: goodToken),
+            services: services(calls, signedInEmail: { currentEmail })
+        )
+        model.arrive(); await model.work?.value
+        model.openJoinedProjectIfNeeded()
+        #expect(calls.opened.isEmpty)
+        model.confirm(); await model.work?.value
+        #expect(calls.joined == 1 && calls.opened.isEmpty)
+        // Switching accounts before closing must not focus the old account's project.
+        currentEmail = "distinta@x.example"
+        model.openJoinedProjectIfNeeded()
+        #expect(calls.opened.isEmpty)
+        // Switching back allows focusing on close/open, and only once.
+        currentEmail = "otra@x.example"
+        model.openJoinedProjectIfNeeded()
+        model.openJoinedProjectIfNeeded()
+        #expect(calls.opened == ["u-owner/p-1"])
     }
 }
 

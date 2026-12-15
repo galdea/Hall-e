@@ -55,8 +55,8 @@ struct PrivacySettingsView: View {
                     Text(copy("Imba-Context reads the Codex sessions on this Mac and keeps only the ones from the project folders you link",
                               "Imba-Context lee las sesiones de Codex de este Mac y conserva solo las de las carpetas de proyecto que vinculas"))
                 }
-                Text(copy("ChatGPT and WhatsApp data arrives only in files you pick",
-                          "Los datos de ChatGPT y WhatsApp solo llegan en archivos que tú eliges"))
+                Text(copy("ChatGPT and WhatsApp exports arrive only in files you pick; linking a WhatsApp Web chat in a project is opt-in, reads only the linked visible session, uses scoped searches in mixed DMs, and stores work facts only — never raw chats, attachments, or private logs",
+                          "Las exportaciones de ChatGPT y WhatsApp solo llegan en archivos que tú eliges; vincular un chat de WhatsApp Web en un proyecto es opcional, lee solo la sesión visible vinculada, usa búsquedas acotadas en chats directos mixtos y guarda solo hechos de trabajo — nunca chats completos, adjuntos ni registros privados"))
             }
 
             Section(copy("Data controls", "Controles de datos")) {

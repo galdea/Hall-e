@@ -1205,6 +1205,93 @@ enum ProjectContextEngineClient {
         )
     }
 
+    // MARK: - WhatsApp Web Pilot (HAL-16)
+
+    struct WhatsAppPilotStatusResponse: Decodable, Equatable, Sendable {
+        var enabled: Bool
+        var status: String
+        var gap: String?
+        var readOnly: Bool
+        var rawHistoryExportAllowed: Bool
+    }
+
+    struct WhatsAppPilotSyncResponse: Decodable, Equatable, Sendable {
+        var ok: Bool
+        var status: String?
+        var gap: String?
+        var error: String?
+        var bindingId: String?
+        var projectId: String?
+        var chatId: String?
+        var readOnly: Bool?
+        var partialCoverage: Bool?
+        var observedFrom: String?
+        var observedTo: String?
+        var persistedFindings: Int
+        var rawHistoryPersisted: Bool?
+    }
+
+    static func whatsappPilotStatus(
+        origin: URL,
+        bearerToken: String,
+        session: URLSession = .shared
+    ) async throws -> WhatsAppPilotStatusResponse {
+        try await sendJSON(
+            WhatsAppPilotStatusResponse.self,
+            origin: origin,
+            bearerToken: bearerToken,
+            method: "GET",
+            path: "account/v1/context/whatsapp/status",
+            projectIdForPurge: nil,
+            session: session,
+            onMembershipRevoked: nil
+        )
+    }
+
+    static func syncWhatsAppPilot(
+        origin: URL,
+        bearerToken: String,
+        binding: WhatsAppChatLinkBinding,
+        projectAccountID: String,
+        result: WhatsAppPilotSyncResult,
+        session: URLSession = .shared,
+        onMembershipRevoked: MembershipRevocationHandler? = nil
+    ) async throws -> WhatsAppPilotSyncResponse {
+        let safeProject = try requirePathID(projectAccountID, label: "projectId")
+        // Send ONLY locally-filtered work facts; never raw chat transcripts, attachments, or personal messages.
+        let messagesPayload: [[String: Any]] = result.facts.map { fact in
+            [
+                "id": fact.opaqueSourceRef,
+                "text": fact.finding,
+                "observedAt": AccountMeeting.timestamp(fact.observedAt),
+                "workRelevant": true,
+            ]
+        }
+        let body: [String: Any] = [
+            "bindingId": binding.id,
+            "projectId": safeProject,
+            "linkedChatId": binding.linkedChatId,
+            "requestedChatId": binding.linkedChatId,
+            "sessionState": result.coverage.sessionState.rawValue,
+            "observedWindow": [
+                "from": AccountMeeting.timestamp(result.coverage.observedFrom),
+                "to": AccountMeeting.timestamp(result.coverage.observedTo),
+            ],
+            "messages": messagesPayload,
+        ]
+        return try await sendJSON(
+            WhatsAppPilotSyncResponse.self,
+            origin: origin,
+            bearerToken: bearerToken,
+            method: "POST",
+            path: "account/v1/context/whatsapp/sync",
+            body: body,
+            projectIdForPurge: safeProject,
+            session: session,
+            onMembershipRevoked: onMembershipRevoked
+        )
+    }
+
     // MARK: - Sync Outbox
 
     static func pullOutbox(

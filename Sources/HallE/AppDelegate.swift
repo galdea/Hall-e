@@ -278,6 +278,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             case .notAnInvitation:
                 break
             }
+            // halle://mcp-consent only ever shows a sheet; approving takes the person pressing "Allow".
+            switch AccountMCPConsentLink.route(for: url) {
+            case .consent(let requestId):
+                NSApp.activate(ignoringOtherApps: true)
+                MCPConsentWindowController.shared.show(requestId: requestId)
+                continue
+            case .broken:
+                NSApp.activate(ignoringOtherApps: true)
+                MCPConsentWindowController.shared.showBrokenLink()
+                continue
+            case .notMCPConsent:
+                break
+            }
             guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
                   components.scheme == "halle", components.host == "pair",
                   components.path.isEmpty, components.fragment == nil,

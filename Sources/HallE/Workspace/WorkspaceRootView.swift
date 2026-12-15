@@ -367,17 +367,34 @@ private struct AttentionSection: View {
     }
 
     private func row(_ item: AttentionItem) -> some View {
-        Button { recover(item) } label: {
-            HStack(alignment: .top, spacing: 10) {
-                Image(systemName: symbol(item.kind)).foregroundStyle(tone(item.severity).color).frame(width: 18)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(item.title).fontWeight(.medium).foregroundStyle(.primary)
-                    Text(item.detail).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+        HStack(alignment: .center, spacing: 8) {
+            Button { recover(item) } label: {
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: symbol(item.kind)).foregroundStyle(tone(item.severity).color).frame(width: 18)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.title).fontWeight(.medium).foregroundStyle(.primary)
+                        Text(item.detail).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    }
+                    Spacer()
+                    if item.retrySessionID == nil && !item.isProcessing {
+                        Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+                    }
                 }
-                Spacer(); Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+                .contentShape(Rectangle())
+            }.buttonStyle(.plain)
+            if let sessionID = item.retrySessionID {
+                Button(PublicUICopy.text("Retry", "Reintentar")) {
+                    RecordingCoordinator.requestTranscription(sessionID: sessionID)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            } else if item.isProcessing {
+                Text(PublicUICopy.text("Transcribing…", "Transcribiendo…"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
-            .padding(.horizontal, 12).padding(.vertical, 6).contentShape(Rectangle())
-        }.buttonStyle(.plain)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 6)
     }
 
     private func recover(_ item: AttentionItem) {

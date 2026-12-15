@@ -92,7 +92,7 @@ struct SharedWithMeDetailView: View {
                 }.padding().frame(minWidth: 560, minHeight: 480)
             }
             .task(id: projectID) {
-                showsMeetings = false; meetingID = nil
+                showsTeam = false; showsMeetings = false; meetingID = nil
                 await library.open(projectID)
                 await library.openMeetings(projectID)
             }

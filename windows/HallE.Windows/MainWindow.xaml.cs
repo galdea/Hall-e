@@ -28,6 +28,7 @@ public partial class MainWindow : Window
     private readonly AudioRecorder _recorder;
     private readonly bool _smokeMode;
     private readonly Stopwatch _recordingStopwatch = new();
+    private DateTime _lastMeaningfulAudioUtc = DateTime.UtcNow;
     private readonly DispatcherTimer _recordingTimer;
     private readonly DispatcherTimer _notesAutosaveTimer;
     private readonly DispatcherTimer _searchTimer;
@@ -52,6 +53,8 @@ public partial class MainWindow : Window
     private int _libraryRefreshVersion;
     private bool _recordingStarting;
     private bool _transcriptionStarting;
+    private bool _silenceReminderOpen;
+    private bool _silenceReminderWaitingForAudio;
     private Task? _stopRecordingTask;
     private readonly TaskCompletionSource _initialization = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public Task Initialization => _initialization.Task;
@@ -403,7 +406,9 @@ public partial class MainWindow : Window
     private void SystemAudioRadio_Unchecked(object sender, RoutedEventArgs e) =>
         SystemAudioWarningBorder.Visibility = Visibility.Collapsed;
 
-    private async void StartRecordingButton_Click(object sender, RoutedEventArgs e)
+    private async void StartRecordingButton_Click(object sender, RoutedEventArgs e) => await StartRecordingAsync();
+
+    private async Task StartRecordingAsync()
     {
         if (_smokeMode || _recordingStarting || _transcriptionStarting)
             return;
@@ -462,6 +467,8 @@ public partial class MainWindow : Window
 
             _recordingMeeting = meeting;
             _recordingStopwatch.Restart();
+            _lastMeaningfulAudioUtc = DateTime.UtcNow;
+            _silenceReminderWaitingForAudio = false;
             _recordingTimer.Start();
             RecordingStateTextBlock.Text = captureMode == CaptureMode.MicrophoneAndSystem ? "Recording microphone + computer audio" : "Recording microphone";
             StopRecordingButton.IsEnabled = true;
@@ -491,6 +498,8 @@ public partial class MainWindow : Window
             {
                 _recordingMeeting = meeting;
                 _recordingStopwatch.Restart();
+                _lastMeaningfulAudioUtc = DateTime.UtcNow;
+                _silenceReminderWaitingForAudio = false;
                 _recordingTimer.Start();
                 StopRecordingButton.IsEnabled = true;
                 RecordingStateTextBlock.Text = "Capture may still be active — press Stop";
@@ -619,15 +628,54 @@ public partial class MainWindow : Window
             TranscribeButton.IsEnabled = enabled && File.Exists(_library.GetAudioPath(_selectedMeeting.Id)) && _transcriptionTask is null;
     }
 
-    private void RecordingTimer_Tick(object? sender, EventArgs e)
+    private async void RecordingTimer_Tick(object? sender, EventArgs e)
     {
         RecordingTimerTextBlock.Text = FormatClock(_recordingStopwatch.Elapsed);
+        if (_recordingMeeting is null || _stopRecordingTask is not null || _silenceReminderOpen || _silenceReminderWaitingForAudio || DateTime.UtcNow - _lastMeaningfulAudioUtc < TimeSpan.FromSeconds(20))
+            return;
+
+        _silenceReminderOpen = true;
+        try
+        {
+            var answer = MessageBox.Show(
+                this,
+                "There has been no microphone activity for 20 seconds. Are you still in the meeting? Choose Yes to keep recording or No to stop and save the audio.",
+                "Still in your meeting?",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Information,
+                MessageBoxResult.Yes);
+            if (answer == MessageBoxResult.Yes)
+            {
+                _silenceReminderWaitingForAudio = true;
+                ShowStatus("Recording continues. You can stop at any time.");
+            }
+            else
+            {
+                await StopRecordingAsync();
+            }
+        }
+        catch (Exception ex)
+        {
+            ShowError("Imba-Context could not stop the recording cleanly. The window will stay open so you can retry Stop", ex);
+        }
+        finally
+        {
+            _silenceReminderOpen = false;
+        }
     }
 
     private void Recorder_LevelChanged(float level)
     {
         var normalized = level <= 1f ? level * 100f : level;
-        _ = Dispatcher.BeginInvoke(() => RecordingLevelProgressBar.Value = Math.Clamp(normalized, 0f, 100f));
+        _ = Dispatcher.BeginInvoke(() =>
+        {
+            RecordingLevelProgressBar.Value = Math.Clamp(normalized, 0f, 100f);
+            if (normalized >= 1.5f)
+            {
+                _lastMeaningfulAudioUtc = DateTime.UtcNow;
+                _silenceReminderWaitingForAudio = false;
+            }
+        });
     }
 
     private void Recorder_Warning(string warning)
@@ -1080,8 +1128,39 @@ public partial class MainWindow : Window
 
     private void AccountButton_Click(object sender, RoutedEventArgs e)
     {
-        try { new AccountWindow(_library) { Owner = this }.ShowDialog(); }
+        try { new AccountWindow(_library, JoinAndRecordAccountMeetingAsync) { Owner = this }.ShowDialog(); }
         catch (Exception ex) { ShowError("Could not open account", ex); }
+    }
+
+    private async Task<bool> JoinAndRecordAccountMeetingAsync(AccountMeeting meeting)
+    {
+        if (!Uri.TryCreate(meeting.MeetingUrl, UriKind.Absolute, out var meetingUri)
+            || meetingUri.Scheme != Uri.UriSchemeHttps
+            || !string.IsNullOrEmpty(meetingUri.UserInfo))
+            throw new InvalidOperationException("This meeting does not have a safe HTTPS join link.");
+
+        if (!DateTimeOffset.TryParse(meeting.EndAt, out var meetingEnd) || meetingEnd <= DateTimeOffset.UtcNow)
+            throw new InvalidOperationException("This meeting has already ended.");
+
+        if (_recordingStarting || _recordingMeeting is not null || _recorder.HasActiveSession || _stopRecordingTask is not null)
+            throw new InvalidOperationException("Finish the current recording before joining another meeting.");
+        RecordTitleTextBox.Text = meeting.Title;
+        SelectProjectOption(RecordProjectComboBox, meeting.Project?.Id, preferAll: false);
+        await StartRecordingAsync();
+        if (_recordingMeeting is null || !_recorder.HasActiveSession)
+            return false;
+
+        try
+        {
+            Process.Start(new ProcessStartInfo(meetingUri.AbsoluteUri) { UseShellExecute = true });
+            ShowStatus("Recording started. Your meeting link opened in the browser.");
+            return true;
+        }
+        catch
+        {
+            await StopRecordingAsync();
+            throw;
+        }
     }
 
     private async void SettingsButton_Click(object sender, RoutedEventArgs e)
@@ -1160,7 +1239,7 @@ public partial class MainWindow : Window
         var message = recordingActive && transcriptionActive
             ? "A recording and a transcription operation are active. Imba-Context will stop the recording safely, cancel transcription, preserve its job metadata, save notes, and then close. Continue?"
             : recordingActive
-                ? "A recording is active. Imba-Context must stop it safely and close the audio file before exiting. Stop recording and close?"
+                ? "A recording is active. Choosing Yes will stop it safely, save the audio, and close Imba Context. Choose No to keep the meeting recording. Stop and close?"
                 : "Transcription is active. Imba-Context will cancel it, preserve the recording and any saved remote job metadata, save notes, and then close. Continue?";
 
         var confirmation = MessageBox.Show(this, message, "Close Imba-Context safely", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);

@@ -49,12 +49,86 @@ private const val SHARE_PREFIX = "/s/"
  * A link is a capability: turning it off is the only way to take it back, and an already-sent link
  * cannot be recalled. Every screen that offers one says so.
  */
+internal sealed interface ShareLinkPlan {
+    data class Reuse(val url: String) : ShareLinkPlan
+    data class ReplaceRemote(val activeShareIds: List<String>) : ShareLinkPlan
+    data object CreateNew : ShareLinkPlan
+}
+
 internal class AccountShareLinks(private val storage: CalendarStorage) {
     private fun key(meetingId: String, recordingId: String) = "share-$meetingId/$recordingId"
 
     /** `{shareId, url, expiresAt?}` (epoch ms) as the service returned it, or null when none is live. */
     fun link(meetingId: String, recordingId: String): JSONObject? =
         storage.getString(key(meetingId, recordingId))?.let { runCatching { JSONObject(it) }.getOrNull() }
+
+    /** Live local copy that has not expired; drops stale expired copies so the caller re-checks remote state. */
+    fun activeLink(meetingId: String, recordingId: String, nowMs: Long = System.currentTimeMillis()): JSONObject? {
+        val stored = link(meetingId, recordingId) ?: return null
+        val expiresAt = stored.optLong("expiresAt", 0L)
+        if (expiresAt > 0L && expiresAt <= nowMs) {
+            storage.commit(mapOf(key(meetingId, recordingId) to null))
+            return null
+        }
+        return stored
+    }
+
+    /**
+     * Queries the account service for active shares (`revokedAt == null` and not expired) so a device
+     * without a local copy detects links created on another device instead of creating duplicates.
+     */
+    fun activeRemoteShareIds(
+        meetingId: String,
+        recordingId: String,
+        nowMs: Long = System.currentTimeMillis(),
+        request: (String, String, JSONObject?, ByteArray?) -> JSONObject,
+    ): List<String> {
+        val reply = request(sharesPath(meetingId, recordingId), "GET", null, null)
+        val rows = reply.optJSONArray("shares") ?: return emptyList()
+        return buildList {
+            for (i in 0 until rows.length()) {
+                val item = rows.optJSONObject(i) ?: continue
+                val shareId = item.optNullableString("shareId")?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{1,64}")) } ?: continue
+                val revokedAt = if (item.isNull("revokedAt")) 0L else item.optLong("revokedAt", 0L)
+                val expiresAt = if (item.isNull("expiresAt")) 0L else item.optLong("expiresAt", 0L)
+                if (revokedAt <= 0L && (expiresAt <= 0L || expiresAt > nowMs)) add(shareId)
+            }
+        }
+    }
+
+    /** Resolves whether to reuse the cached local URL, replace a remote link minted elsewhere, or create a new link. */
+    fun resolvePlan(
+        meetingId: String,
+        recordingId: String,
+        nowMs: Long = System.currentTimeMillis(),
+        request: (String, String, JSONObject?, ByteArray?) -> JSONObject,
+    ): ShareLinkPlan {
+        activeLink(meetingId, recordingId, nowMs)?.optNullableString("url")?.takeIf(::isShareUrl)?.let {
+            return ShareLinkPlan.Reuse(it)
+        }
+        val remoteIds = activeRemoteShareIds(meetingId, recordingId, nowMs, request)
+        return if (remoteIds.isNotEmpty()) ShareLinkPlan.ReplaceRemote(remoteIds) else ShareLinkPlan.CreateNew
+    }
+
+    /** Revokes remote share IDs (treating 404/410 as already gone) and creates one new share link. */
+    fun replaceRemoteAndCreate(
+        meetingId: String,
+        recordingId: String,
+        timeZone: String,
+        remoteShareIds: List<String>,
+        days: Int = DEFAULT_DAYS,
+        request: (String, String, JSONObject?, ByteArray?) -> JSONObject,
+    ): JSONObject {
+        for (shareId in remoteShareIds.distinct()) {
+            try {
+                request(sharesPath(meetingId, recordingId) + "/" + shareSegment(shareId), "DELETE", null, null)
+            } catch (error: AccountHttpError) {
+                if (error.status != 404 && error.status != 410) throw error
+            }
+        }
+        check(storage.commit(mapOf(key(meetingId, recordingId) to null))) { "Phone storage is unavailable." }
+        return create(meetingId, recordingId, timeZone, days, request)
+    }
 
     /**
      * Creates the link and keeps what the service returned. [timeZone] is this phone's IANA zone, so

@@ -86,7 +86,7 @@ final class NotificationScheduler {
             content.title = kind == .silence ? NotificationCopy.stillRecordingTitle : NotificationCopy.scheduledEndTitle
             content.body = kind == .silence
                 ? NotificationCopy.silenceBody(silenceSeconds: Int(AppPreferences.recordingSilenceSeconds),
-                                               autoStop: AppPreferences.silenceAutoStopEnabled,
+                                               autoStop: false,
                                                confirmationSeconds: Int(AppPreferences.recordingConfirmationSeconds))
                 : NotificationCopy.scheduledEndBody
             content.categoryIdentifier = kind == .silence

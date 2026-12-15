@@ -329,7 +329,7 @@ struct SpanishParityTests {
         #expect(rendered("es") { NotificationCopy.stillRecordingTitle } == "Imba-Context sigue grabando")
         #expect(rendered("es") {
             NotificationCopy.silenceBody(silenceSeconds: 30, autoStop: false, confirmationSeconds: 20)
-        } == "No se detecta voz hace 30 segundos. Detén o sigue grabando.")
+        } == "No se detecta voz hace 30 segundos. ¿Sigues en la reunión? Detén o sigue grabando.")
         #expect(rendered("es") { NotificationCopy.scheduledEndBody }
             == "Detén ahora o extiende la grabación cinco minutos.")
 

@@ -643,7 +643,7 @@ test("the session advertises account deletion only when the operator enables it,
   const features = async () => expectSuccess(await request("GET", "/auth/session", { token })).features;
   const expected = { accountDeletion: false, lazyTranscripts: true, transcriptArchive: true, transcriptArchiveChunks: true, transcriptImportChunks: true,
     projectSync: true, recordingDelete: true, scheduleProtection: true, scheduleConflictOverride: true, audioStorage: true, recordingProviders: ["deepgram"], audioDelivery: true, recordingRequeue: true,
-    shareLinks: false, mcp: false, meetingPhotos: true, directCloudTranscription: false, sharedProjects: false,
+    shareLinks: false, mcp: false, mcpOAuth: false, meetingPhotos: true, directCloudTranscription: false, sharedProjects: false,
     idempotentInvitations: false };
   assert.deepEqual(await features(), expected);
   for (const value of ["true", "YES", "1", " yes"]) {
@@ -1030,6 +1030,14 @@ test("account deletion removes every row that refers to the user in every table,
         .bind(project.id, device.userId, nowIso),
       db.prepare(`INSERT INTO account_display_names (user_id, display_name, updated_at) VALUES (?, ?, ?)`)
         .bind(device.userId, `Name ${device.userId}`, Date.now()),
+      db.prepare(`INSERT INTO mcp_oauth_grants (grant_id, user_id, client_id, client_name, kind, scopes_json, created_at) VALUES (?, ?, 'codex', 'Codex', 'codex', '["context:read"]', ?)`)
+        .bind(`grant-${device.userId}`, device.userId, Date.now()),
+      db.prepare(`INSERT INTO mcp_oauth_codes (code_digest, grant_id, user_id, client_id, redirect_uri, code_challenge, code_challenge_method, scopes_json, created_at, expires_at) VALUES (?, ?, ?, 'codex', 'http://127.0.0.1/callback', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'S256', '["context:read"]', ?, ?)`)
+        .bind(`code-${device.userId}`, `grant-${device.userId}`, device.userId, Date.now(), Date.now() + 60_000),
+      db.prepare(`INSERT INTO mcp_oauth_tokens (token_id, grant_id, user_id, client_id, scopes_json, access_token_digest, refresh_token_digest, created_at, expires_at, refresh_expires_at) VALUES (?, ?, ?, 'codex', '["context:read"]', ?, ?, ?, ?, ?)`)
+        .bind(`tok-${device.userId}`, `grant-${device.userId}`, device.userId, `at-${device.userId}`, `rt-${device.userId}`, Date.now(), Date.now() + 60_000, Date.now() + 120_000),
+      db.prepare(`INSERT INTO mcp_oauth_requests (request_id, poll_digest, client_id, client_name, client_kind, redirect_uri, code_challenge, code_challenge_method, scopes_json, status, user_id, created_at, expires_at) VALUES (?, ?, 'codex', 'Codex', 'codex', 'http://127.0.0.1/callback', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'S256', '["context:read"]', 'pending', ?, ?, ?)`)
+        .bind(`req-${device.userId}`, `poll-${device.userId}`, device.userId, Date.now(), Date.now() + 60_000),
     ]);
     // Unfinished sign-in elsewhere and an unfinished link from this session, including a browser attempt.
     const linkEmail = `link-${email}`;
@@ -1039,7 +1047,14 @@ test("account deletion removes every row that refers to the user in every table,
       VALUES (?,?,?,?,?,'waiting')`).bind(randomUUID(), randomUUID(), randomUUID(), challengeId, Date.now() + 60_000).run();
     const sessions = (await db.prepare("SELECT session_id FROM account_sessions WHERE user_id=?").bind(device.userId).all()).results;
     const blobs = (await db.prepare("SELECT blob_id FROM account_recordings WHERE user_id=?").bind(device.userId).all()).results;
-    const markers = [device.userId, email, linkEmail, challengeId, meetingId, project.id, importId, archiveId, ...recordingIds,
+    const grant = randomUUID();
+    await db.prepare("INSERT INTO calendar_provider_grants VALUES(?,?,'google',?,?,'encrypted',1,1)").bind(grant,device.userId,grant,email).run();
+    await db.prepare("INSERT INTO calendar_oauth_states VALUES(?,?,'google','encrypted',?)").bind(randomUUID(),device.userId,Date.now()+60000).run();
+    await db.prepare("INSERT INTO calendar_watches VALUES(?,'google',?,'resource','digest',?)").bind(grant,randomUUID(),Date.now()+60000).run();
+    await db.prepare("INSERT INTO calendar_protection(user_id,mode,since,marker,targets) VALUES(?,'notify','today','fixture',?)").bind(device.userId,JSON.stringify([grant])).run();
+    await db.prepare("INSERT INTO calendar_sync_blocks VALUES(?,?,'event','start','end','v1')").bind(device.userId,grant).run();
+    await db.prepare("INSERT INTO calendar_sync_intents VALUES(?,?,'start','end','id','active')").bind(device.userId,grant).run();
+    const markers = [device.userId, grant, email, linkEmail, challengeId, meetingId, project.id, importId, archiveId, ...recordingIds,
       ...sessions.map((row) => row.session_id), ...blobs.map((row) => row.blob_id)];
     return { ...device, markers, blobs: blobs.map((row) => row.blob_id) };
   }
@@ -1082,9 +1097,11 @@ test("account deletion removes every row that refers to the user in every table,
     "account_projects", "account_recording_parts", "account_recording_tombstones",
     "account_recording_transcripts", "account_recordings", "account_removed_import_ids", "account_sessions", "account_transcript_archive_chunks",
     "account_transcript_archives", "account_transcript_imports", "account_transcript_shares", "account_transcript_usage", "account_users",
+    "calendar_oauth_states", "calendar_protection", "calendar_provider_grants", "calendar_sync_blocks", "calendar_sync_intents", "calendar_watches",
     "context_correction_rules", "context_mutation_audit",
     "imba_context_revisions", "imba_direct_transcription_usage", "imba_project_auto_share", "imba_project_invitations", "imba_project_memberships", "imba_publications",
     "imba_source_bindings", "imba_source_evidence", "imba_sync_outbox", "imba_sync_tombstones", "imba_whatsapp_findings",
+    "mcp_oauth_codes", "mcp_oauth_grants", "mcp_oauth_requests", "mcp_oauth_tokens",
     "meeting_speaker_bindings", "meeting_topic_segments",
     "project_decisions", "project_email_digests", "project_ideas", "project_insights", "project_living_context", "project_repositories", "project_tasks",
   ]);

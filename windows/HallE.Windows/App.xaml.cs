@@ -55,6 +55,9 @@ public partial class App : Application
             if (smokeMode)
                 window.Loaded += async (_, _) => await CompleteSmokeTestAsync(window, smokeResultPath!);
             window.Show();
+            if (!smokeMode) Services.OutlookProtection.Start(storageRoot,
+                typeof(App).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyMetadataAttribute), false)
+                    .Cast<System.Reflection.AssemblyMetadataAttribute>().FirstOrDefault(a => a.Key == "AccountOrigin")?.Value ?? "");
         }
         catch (Exception ex)
         {

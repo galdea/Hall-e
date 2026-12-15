@@ -69,6 +69,7 @@ struct GEvent: Codable {
     let etag: String?
     let conferenceData: GConferenceData?
     let recurringEventId: String?
+    var created: String? = nil
     var transparency: String? = nil
     var extendedProperties: [String: [String: String]]? = nil
 }

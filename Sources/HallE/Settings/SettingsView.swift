@@ -9,6 +9,7 @@ struct SettingsView: View {
     @State private var language = AppLanguageStore.shared
     @State private var appState = AppState.shared
     @State private var accountAgenda = AccountAgendaModel.shared
+    @State private var calendarCloud = CalendarCloudState.shared
 
     init(section: SettingsSection? = nil) {
         let requested = section
@@ -22,7 +23,7 @@ struct SettingsView: View {
         // alone must not reveal a Calendars pane that would repeat them.
         let connected = appState.accounts.filter { $0.email != MacCalendarProvider.accountID }
         return SettingsVisibility(hasAccount: accountAgenda.account != nil,
-                                  hasCalendarAccount: !connected.isEmpty)
+                                  hasCalendarAccount: !connected.isEmpty || (calendarCloud.owner == accountAgenda.partition && calendarCloud.snapshot != nil))
     }
 
     /// Panes matching the search box, or every visible pane when it is empty.
@@ -63,6 +64,10 @@ struct SettingsView: View {
         // A deep link, a search, or an account disappearing can all leave the
         // selection outside what the detail picker offers. Normalising in one
         // place keeps the picker's selection among its own tags.
+        .task(id: accountAgenda.partition) { await calendarCloud.refresh(owner: accountAgenda.partition) }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await calendarCloud.refresh(owner: accountAgenda.partition) }
+        }
         .onAppear { normalizeRoute() }
         .onChange(of: searchQuery) { _, _ in normalizeRoute() }
         .onChange(of: visibility) { _, _ in normalizeRoute() }

@@ -375,6 +375,7 @@ struct ProjectSourcesView: View {
     let model: WorkspaceViewModel
     @State private var errorMessage: String?
     @State private var chatGPTPreview: ChatGPTImportPreview?
+    @State private var showWhatsAppPilot = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -391,6 +392,9 @@ struct ProjectSourcesView: View {
                            action: chooseChatGPTExport)
                     Button(PublicUICopy.text("Import WhatsApp group export…", "Importar exportación de grupo de WhatsApp…"),
                            action: chooseWhatsAppExport)
+                    Button(PublicUICopy.text("Link WhatsApp Web chat (pilot)…", "Vincular chat de WhatsApp Web (piloto)…")) {
+                        showWhatsAppPilot = true
+                    }
                 } label: { Label(PublicUICopy.text("Add source", "Añadir fuente"), systemImage: "plus") }
             }.padding(12)
             if !DistributionCapabilities.supportsCodexHomeImport {
@@ -415,6 +419,11 @@ struct ProjectSourcesView: View {
         .sheet(item: $chatGPTPreview) { preview in
             ChatGPTImportSelectionView(project: project, preview: preview) {
                 chatGPTPreview = nil
+            }
+        }
+        .sheet(isPresented: $showWhatsAppPilot) {
+            WhatsAppPilotLinkSheet(project: project, people: model.people) {
+                showWhatsAppPilot = false
             }
         }
     }
@@ -442,6 +451,11 @@ struct ProjectSourcesView: View {
                     .buttonStyle(.borderless)
                     .help(PublicUICopy.text("Select conversations from a new export",
                                             "Elegir conversaciones de una nueva exportación"))
+            } else if source.kind == .whatsApp && source.externalId?.hasPrefix("wa-pilot:") == true {
+                Button { showWhatsAppPilot = true } label: { Image(systemName: "slider.horizontal.3") }
+                    .buttonStyle(.borderless)
+                    .help(PublicUICopy.text("Manage WhatsApp Web pilot link and coverage",
+                                            "Gestionar vínculo y cobertura del piloto de WhatsApp Web"))
             } else {
                 Button { refresh(source) } label: { Image(systemName: "arrow.clockwise") }
                     .buttonStyle(.borderless).help(PublicUICopy.text("Refresh source", "Actualizar fuente"))
@@ -590,5 +604,269 @@ struct ChatGPTImportSelectionView: View {
                 }.buttonStyle(.borderedProminent).disabled(importing || selected.isEmpty)
             }
         }.padding(20).frame(width: 720, height: 560)
+    }
+}
+
+struct WhatsAppPilotLinkSheet: View {
+    let project: Project
+    let people: [Person]
+    let onFinish: () -> Void
+
+    @State private var accountModel = AccountAgendaModel.shared
+    @State private var binding: WhatsAppChatLinkBinding?
+    @State private var pilotEnabledOnService: Bool?
+    @State private var chatTitleInput = ""
+    @State private var chatKind: WhatsAppChatKind = .group
+    @State private var scopedQuery = ""
+    @State private var visibleChats: [WhatsAppVisibleChat] = []
+    @State private var selectedChatID: String?
+    @State private var errorMessage: String?
+    @State private var busy = false
+
+    private var scope: String { accountModel.partition ?? "local" }
+    private var projectMemberNames: [String] {
+        people.filter { !$0.isArchived && $0.projectIds.contains(project.id) }.map(\.name)
+    }
+    private var projectMemberEmails: [String] {
+        people.filter { !$0.isArchived && $0.projectIds.contains(project.id) }.flatMap(\.emails)
+    }
+    private var suggestions: [WhatsAppChatSuggestion] {
+        WhatsAppWebPilot.suggestChats(
+            from: visibleChats,
+            project: project,
+            memberNames: projectMemberNames,
+            memberEmails: projectMemberEmails
+        )
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(PublicUICopy.text("WhatsApp Web pilot", "Piloto de WhatsApp Web"))
+                        .font(.title2.weight(.semibold))
+                    Text(PublicUICopy.text(
+                        "Reads only the linked visible session after you confirm it once. Stores work facts with source — never raw chat, attachments, or private logs.",
+                        "Lee solo la sesión visible vinculada tras confirmarla una vez. Guarda hechos de trabajo con su fuente — nunca el chat completo, adjuntos ni registros privados."
+                    ))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer()
+            }
+
+            if pilotEnabledOnService == false {
+                Label(
+                    PublicUICopy.text("WhatsApp Web pilot is disabled on this account service.",
+                                      "El piloto de WhatsApp Web está desactivado en este servicio de cuenta."),
+                    systemImage: "hand.raised.fill"
+                )
+                .foregroundStyle(.orange)
+            }
+
+            if let binding {
+                linkedView(binding)
+            } else {
+                setupView
+            }
+
+            if let errorMessage {
+                Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+
+            HStack {
+                Spacer()
+                Button(PublicUICopy.text("Done", "Listo"), action: onFinish)
+            }
+        }
+        .padding(20)
+        .frame(minWidth: 560, idealWidth: 600, minHeight: 380)
+        .task(id: "\(scope)|\(project.id)") { await loadState() }
+        .onReceive(NotificationCenter.default.publisher(for: .halleSharedProjectCachesPurged)) { _ in
+            Task { await revoke() }
+        }
+    }
+
+    @ViewBuilder
+    private var setupView: some View {
+        if !suggestions.isEmpty {
+            Text(PublicUICopy.text("Suggested visible chats", "Chats visibles sugeridos"))
+                .font(.headline)
+            List(suggestions, selection: $selectedChatID) { suggestion in
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(suggestion.chat.title).fontWeight(.medium)
+                        Text(suggestion.reasons.joined(separator: " · "))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Text(suggestion.chat.kind == .group
+                         ? PublicUICopy.text("Group", "Grupo")
+                         : PublicUICopy.text("Mixed DM", "Chat directo mixto"))
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+                .tag(suggestion.chat.chatId)
+            }
+            .frame(maxHeight: 150)
+        }
+
+        Form {
+            TextField(PublicUICopy.text("Visible chat name", "Nombre del chat visible"), text: $chatTitleInput)
+            Picker(PublicUICopy.text("Chat type", "Tipo de chat"), selection: $chatKind) {
+                Text(PublicUICopy.text("Project group", "Grupo del proyecto")).tag(WhatsAppChatKind.group)
+                Text(PublicUICopy.text("Mixed 1:1 DM (scoped search only)", "Chat 1:1 mixto (solo búsqueda acotada)"))
+                    .tag(WhatsAppChatKind.directMessage)
+            }
+            if chatKind == .directMessage {
+                TextField(PublicUICopy.text("Project search term (required for DMs)", "Término de búsqueda del proyecto (obligatorio en DM)"),
+                          text: $scopedQuery)
+                Text(PublicUICopy.text("Mixed DMs only extract messages matching this project term.",
+                                       "Los chats directos mixtos solo extraen mensajes que coincidan con este término del proyecto."))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+
+        HStack {
+            Spacer()
+            Button(PublicUICopy.text("Confirm link", "Confirmar vínculo")) {
+                confirmSelection()
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(busy || pilotEnabledOnService == false ||
+                      (selectedChatID == nil && chatTitleInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) ||
+                      (chatKind == .directMessage && WhatsAppWebPilot.scopedTerms(query: scopedQuery, project: project).isEmpty))
+        }
+    }
+
+    @ViewBuilder
+    private func linkedView(_ binding: WhatsAppChatLinkBinding) -> some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Label(binding.chatTitle, systemImage: "message.fill").font(.headline)
+                    Spacer()
+                    HalleStatusBadge(
+                        text: binding.isActive
+                            ? PublicUICopy.text("Linked (read-only)", "Vinculado (solo lectura)")
+                            : PublicUICopy.text("Stopped", "Detenido"),
+                        tone: binding.isActive ? .info : .warning
+                    )
+                }
+                if let coverage = binding.lastCoverage {
+                    Text(coverage.coverageSummary)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text(PublicUICopy.text("Visible session only (partial coverage).",
+                                           "Solo sesión visible (cobertura parcial)."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                if binding.chatKind == .directMessage {
+                    HStack {
+                        TextField(PublicUICopy.text("Scoped search term", "Término de búsqueda acotada"), text: $scopedQuery)
+                            .textFieldStyle(.roundedBorder)
+                        Button(PublicUICopy.text("Save scope", "Guardar alcance")) { saveScope(binding) }
+                            .disabled(busy || WhatsAppWebPilot.scopedTerms(query: scopedQuery, project: project).isEmpty)
+                    }
+                }
+                if let lastError = binding.lastError {
+                    Text(lastError).font(.caption).foregroundStyle(.orange)
+                }
+                HStack {
+                    Button(PublicUICopy.text("Stop & revoke link", "Detener y revocar vínculo"), role: .destructive) {
+                        Task { await revoke() }
+                    }
+                    .disabled(busy)
+                    Spacer()
+                }
+            }
+            .padding(6)
+        }
+    }
+
+    private func loadState() async {
+        errorMessage = nil
+        binding = try? WhatsAppLinkStore().binding(projectId: project.id, scope: scope)
+        if let binding {
+            scopedQuery = binding.scopedSearchQuery ?? project.name
+        } else {
+            scopedQuery = project.name
+        }
+        guard let account = accountModel.account, !account.expired else {
+            pilotEnabledOnService = nil
+            return
+        }
+        do {
+            let status = try await ProjectContextEngineClient.whatsappPilotStatus(
+                origin: account.origin,
+                bearerToken: account.credentials.token,
+                session: accountModel.contextTransportSession
+            )
+            pilotEnabledOnService = status.enabled
+            if !status.enabled, let current = binding, current.isActive {
+                _ = try? WhatsAppLinkStore().stop(
+                    projectId: project.id,
+                    scope: scope,
+                    state: .disabled,
+                    error: WhatsAppPilotError.pilotStopped(.disabled).localizedDescription
+                )
+                self.binding = try? WhatsAppLinkStore().binding(projectId: project.id, scope: scope)
+            }
+        } catch {
+            pilotEnabledOnService = nil
+        }
+    }
+
+    private func confirmSelection() {
+        errorMessage = nil
+        let selected = suggestions.first { $0.chat.chatId == selectedChatID }?.chat
+        let title = selected?.title ?? chatTitleInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else { return }
+        let kind = selected?.kind ?? chatKind
+        let chat = selected ?? WhatsAppVisibleChat(
+            chatId: "wa-chat-" + UUID().uuidString.lowercased(),
+            title: title,
+            kind: kind,
+            isVisibleInSession: true
+        )
+        let scoped = kind == .directMessage ? scopedQuery : nil
+        do {
+            let confirmed = try WhatsAppLinkStore().confirmLink(
+                projectId: project.id,
+                scope: scope,
+                chat: chat,
+                scopedSearchQuery: scoped
+            )
+            binding = confirmed
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func saveScope(_ current: WhatsAppChatLinkBinding) {
+        var updated = current
+        updated.scopedSearchQuery = WhatsAppWebPilot.scopedTerms(query: scopedQuery, project: project).joined(separator: " ")
+        do {
+            try WhatsAppLinkStore().update(updated)
+            binding = updated
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func revoke() async {
+        busy = true
+        defer { busy = false }
+        do {
+            try await ProjectSourceImportCoordinator.shared.revokeWhatsAppPilot(projectId: project.id, scope: scope)
+            binding = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
     }
 }

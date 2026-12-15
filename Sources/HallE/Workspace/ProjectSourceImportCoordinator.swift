@@ -145,8 +145,121 @@ actor ProjectSourceImportCoordinator {
     }
 
     func remove(_ source: ProjectSourceRecord) async throws {
-        try await AppDatabase.shared.dbQueue.write { db in _ = try source.delete(db) }
+        if source.kind == .whatsApp, source.externalId?.hasPrefix("wa-pilot:") == true {
+            let scope = await MainActor.run { AccountAgendaModel.shared.partition ?? "local" }
+            _ = try? WhatsAppLinkStore().revoke(projectId: source.projectId, scope: scope)
+        }
+        try await AppDatabase.shared.dbQueue.write { db in
+            _ = try ProjectSourceDocument.filter(ProjectSourceDocument.Columns.sourceId == source.id).deleteAll(db)
+            _ = try source.delete(db)
+        }
         postChange(source.projectId)
+    }
+
+    @discardableResult
+    func syncWhatsAppPilot(
+        project: Project,
+        binding: WhatsAppChatLinkBinding,
+        visibleChat: WhatsAppVisibleChat,
+        messages: [WhatsAppVisibleMessage],
+        observedWindow: Range<Date>,
+        sessionState: WhatsAppSessionState = .active,
+        scopedSearchQuery: String? = nil,
+        scope: String = "local",
+        linkStore: WhatsAppLinkStore = .init(),
+        database: AppDatabase = .shared
+    ) async throws -> (source: ProjectSourceRecord, result: WhatsAppPilotSyncResult) {
+        let externalId = "wa-pilot:\(binding.linkedChatId)"
+        let sourceId = Self.digest("whatsapp_pilot|\(scope)|\(project.id)|\(binding.linkedChatId)")
+        let existing = try await database.dbQueue.read { db in
+            try ProjectSourceRecord.fetchOne(db, key: sourceId)
+        }
+        let initialSummary = await MainActor.run {
+            binding.lastCoverage?.coverageSummary
+        } ?? PublicUICopy.text("Visible session only (partial coverage)", "Solo sesión visible (cobertura parcial)")
+        var source = ProjectSourceRecord(
+            id: sourceId,
+            projectId: project.id,
+            kind: .whatsApp,
+            displayName: "WhatsApp Web · \(binding.chatTitle)",
+            location: initialSummary,
+            externalId: externalId,
+            includeInAI: existing?.includeInAI ?? true,
+            lastImportedAt: existing?.lastImportedAt,
+            lastError: nil,
+            createdAt: existing?.createdAt ?? Date()
+        )
+        let initialSource = source
+        try await database.dbQueue.write { db in try initialSource.save(db) }
+
+        do {
+            let result = try WhatsAppWebPilot.extractWorkFacts(
+                binding: binding,
+                visibleChat: visibleChat,
+                messages: messages,
+                observedWindow: observedWindow,
+                sessionState: sessionState,
+                project: project,
+                scopedSearchQuery: scopedSearchQuery
+            )
+            try linkStore.update(result.binding)
+            let docs = WhatsAppWebPilot.normalizedDocuments(from: result)
+            try await persist(docs, source: source, database: database)
+            source.location = await MainActor.run { result.coverage.coverageSummary }
+            source.lastImportedAt = Date()
+            source.lastError = nil
+            let completedSource = source
+            try await database.dbQueue.write { db in try completedSource.save(db) }
+            postChange(project.id)
+            return (completedSource, result)
+        } catch let pilotError as WhatsAppPilotError {
+            let stopState: WhatsAppSessionState
+            switch pilotError {
+            case .pilotStopped(let state): stopState = state
+            case .serviceDisabled: stopState = .disabled
+            case .chatMismatch: stopState = .revoked
+            case .notLinked, .chatNotVisible, .scopedSearchRequired:
+                stopState = sessionState
+            }
+            if case .pilotStopped = pilotError {
+                _ = try? linkStore.stop(projectId: project.id, scope: scope, state: stopState, error: pilotError.localizedDescription)
+            } else if case .serviceDisabled = pilotError {
+                _ = try? linkStore.stop(projectId: project.id, scope: scope, state: .disabled, error: pilotError.localizedDescription)
+            } else if case .chatMismatch = pilotError {
+                _ = try? linkStore.stop(projectId: project.id, scope: scope, state: .revoked, error: pilotError.localizedDescription)
+            }
+            source.lastError = pilotError.localizedDescription
+            let failedSource = source
+            try? await database.dbQueue.write { db in try failedSource.save(db) }
+            postChange(project.id)
+            throw pilotError
+        } catch {
+            _ = try? linkStore.stop(projectId: project.id, scope: scope, state: .sessionExpired, error: error.localizedDescription)
+            source.lastError = error.localizedDescription
+            let failedSource = source
+            try? await database.dbQueue.write { db in try failedSource.save(db) }
+            postChange(project.id)
+            throw error
+        }
+    }
+
+    func revokeWhatsAppPilot(
+        projectId: String,
+        scope: String,
+        linkStore: WhatsAppLinkStore = .init(),
+        database: AppDatabase = .shared
+    ) async throws {
+        _ = try linkStore.revoke(projectId: projectId, scope: scope)
+        try await database.dbQueue.write { db in
+            let sources = try ProjectSourceRecord
+                .filter(ProjectSourceRecord.Columns.projectId == projectId && ProjectSourceRecord.Columns.kind == ProjectSourceKind.whatsApp.rawValue)
+                .fetchAll(db)
+            for source in sources where source.externalId?.hasPrefix("wa-pilot:") == true {
+                _ = try ProjectSourceDocument.filter(ProjectSourceDocument.Columns.sourceId == source.id).deleteAll(db)
+                _ = try source.delete(db)
+            }
+        }
+        postChange(projectId)
     }
 
     func refreshLinkedCodexSources() async {

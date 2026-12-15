@@ -24,9 +24,7 @@ struct RecordingSettingsView: View {
     @State private var includeMacAudio = AppPreferences.includeMacAudioOnCalendarAutoRecord
     @State private var stopAtScheduledEnd = AppPreferences.stopRecordingAtScheduledEnd
     @State private var detectSilence = AppPreferences.silenceDetectionEnabled
-    @State private var autoStopSilence = AppPreferences.silenceAutoStopEnabled
     @State private var silenceSeconds = AppPreferences.recordingSilenceSeconds
-    @State private var confirmationSeconds = AppPreferences.recordingConfirmationSeconds
     @State private var retitling = false
     @State private var retitleResult: String?
 
@@ -74,22 +72,16 @@ struct RecordingSettingsView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
 
-            Section(copy("Silence and automatic stop", "Silencio y detención automática")) {
+            Section(copy("Silence reminder", "Aviso de silencio")) {
                 Toggle(copy("Ask to stop when no voice is detected", "Preguntar si detener cuando no se detecta voz"), isOn: $detectSilence)
                     .onChange(of: detectSilence) { _, value in AppPreferences.silenceDetectionEnabled = value }
                 Stepper(copy("Ask after \(Int(silenceSeconds)) seconds without voice", "Preguntar tras \(Int(silenceSeconds)) segundos sin voz"), value: $silenceSeconds, in: 5...300, step: 5)
                     .onChange(of: silenceSeconds) { _, value in AppPreferences.recordingSilenceSeconds = value }
                     .disabled(!detectSilence)
-                Toggle(copy("Stop automatically if I do not respond", "Detener automáticamente si no respondo"), isOn: $autoStopSilence)
-                    .onChange(of: autoStopSilence) { _, value in AppPreferences.silenceAutoStopEnabled = value }
-                    .disabled(!detectSilence)
-                Stepper(copy("Allow \(Int(confirmationSeconds)) seconds to respond", "Dar \(Int(confirmationSeconds)) segundos para responder"), value: $confirmationSeconds, in: 5...120, step: 5)
-                    .onChange(of: confirmationSeconds) { _, value in AppPreferences.recordingConfirmationSeconds = value }
-                    .disabled(!detectSilence || !autoStopSilence)
-                Text(copy("Speech resuming cancels the countdown. Voice detection runs on this Mac.", "Si la voz vuelve, la cuenta regresiva se cancela. La detección de voz se ejecuta en este Mac."))
+                Text(copy("You decide when to stop. Voice detection runs on this Mac.", "Tú decides cuándo detener la grabación. La detección de voz se ejecuta en este Mac."))
                     .font(.caption).foregroundStyle(.secondary)
                 Button(copy("Reset silence defaults", "Restablecer valores de silencio")) {
-                    detectSilence = true; autoStopSilence = true; silenceSeconds = 20; confirmationSeconds = 20
+                    detectSilence = true; silenceSeconds = 20
                 }
             }
 

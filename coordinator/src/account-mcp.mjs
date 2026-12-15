@@ -1,4 +1,5 @@
 import {agentTokenFor, rosterUnconfigured, touchAgentToken} from "./account-auth.mjs";
+import {mcpWwwAuthenticate} from "./account-mcp-oauth.mjs";
 import {mcpEnabled, publicOrigin} from "./account-features.mjs";
 import {nameKey} from "./account-meetings.mjs";
 import {shareMarkdown} from "./account-shares.mjs";
@@ -83,15 +84,23 @@ const TOOLS = [
 
 // Extra tools contributed by a later slice when their binding and switch are present.
 const extensions = [];
-export function registerMcpTools(definitions, handlers, available = () => true) {
-  extensions.push({definitions, handlers, available});
+export function registerMcpTools(definitions, handlers, available = () => true, {write = false} = {}) {
+  extensions.push({definitions, handlers, available, write: Boolean(write)});
 }
 
-const toolsFor = env => [...TOOLS, ...extensions.filter(entry => entry.available(env)).flatMap(entry => entry.definitions)];
+const canWriteWithToken = token => !token?.isOAuth || (Array.isArray(token.scopes) && token.scopes.includes("context:write"));
+const toolsFor = (env, token = null) => [
+  ...TOOLS,
+  ...extensions
+    .filter(entry => entry.available(env) && (!entry.write || canWriteWithToken(token)))
+    .flatMap(entry => entry.definitions),
+];
 function handlerFor(env, name) {
-  if (Object.hasOwn(handlers, name)) return handlers[name];
+  if (Object.hasOwn(handlers, name)) return {handler: handlers[name], write: false};
   for (const entry of extensions) {
-    if (entry.available(env) && Object.hasOwn(entry.handlers, name)) return entry.handlers[name];
+    if (entry.available(env) && Object.hasOwn(entry.handlers, name)) {
+      return {handler: entry.handlers[name], write: Boolean(entry.write)};
+    }
   }
   return undefined;
 }
@@ -428,16 +437,20 @@ const handlers = {
   },
 };
 
-async function callTool(env, owner, params) {
+async function callTool(env, token, params) {
+  const owner = token.userId;
   const name = params?.name;
-  const handle = typeof name === "string" ? handlerFor(env, name) : undefined;
-  if (!handle) return {error: [METHOD_NOT_FOUND, `Unknown tool: ${typeof name === "string" ? name : "(none)"}`]};
+  const entry = typeof name === "string" ? handlerFor(env, name) : undefined;
+  if (!entry) return {error: [METHOD_NOT_FOUND, `Unknown tool: ${typeof name === "string" ? name : "(none)"}`]};
+  if (entry.write && !canWriteWithToken(token)) {
+    return {result: textResult("Forbidden: insufficient_scope", true)};
+  }
   const args = params.arguments ?? {};
   if (args === null || typeof args !== "object" || Array.isArray(args)) {
     return {error: [INVALID_PARAMS, "arguments must be an object."]};
   }
   try {
-    return {result: await handle(env, owner, args)};
+    return {result: await entry.handler(env, owner, args)};
   } catch (failure) {
     // A bad argument is the caller's mistake and is reported in the result, which is what lets a
     // model correct itself; anything else is this service's failure and stays opaque.
@@ -447,7 +460,7 @@ async function callTool(env, owner, params) {
   }
 }
 
-async function dispatch(message, env, owner) {
+async function dispatch(message, env, token) {
   const {id, method, params} = message;
   if (method === "initialize") {
     const asked = params?.protocolVersion;
@@ -462,9 +475,9 @@ async function dispatch(message, env, owner) {
     });
   }
   if (method === "ping") return rpcResult(id, {});
-  if (method === "tools/list") return rpcResult(id, {tools: toolsFor(env)});
+  if (method === "tools/list") return rpcResult(id, {tools: toolsFor(env, token)});
   if (method === "tools/call") {
-    const outcome = await callTool(env, owner, params);
+    const outcome = await callTool(env, token, params);
     return outcome.error ? rpcError(id, ...outcome.error) : rpcResult(id, outcome.result);
   }
   return rpcError(id, METHOD_NOT_FOUND, `Unknown method: ${method}`);
@@ -492,9 +505,9 @@ async function bodyOf(request) {
   } catch { return null; }
 }
 
-const unauthorized = () => json({jsonrpc: "2.0", id: null,
+const unauthorized = (env, request) => json({jsonrpc: "2.0", id: null,
   error: {code: INVALID_REQUEST, message: "An agent token is required."}}, 401,
-  {"WWW-Authenticate": 'Bearer realm="Imba-Context"'});
+  {"WWW-Authenticate": mcpWwwAuthenticate(env, request)});
 
 export async function mcpRoute(request, env) {
   if (!mcpEnabled(env)) return json({error: "not_found"}, 404);
@@ -512,7 +525,7 @@ export async function mcpRoute(request, env) {
   }
   if (rosterUnconfigured(env)) return json({error: "roster_unconfigured"}, 503);
   const token = await agentTokenFor(request, env);
-  if (!token) return unauthorized();
+  if (!token) return unauthorized(env, request);
   await touchAgentToken(env.ACCOUNT_DB, token);
   const message = await bodyOf(request);
   if (message === null) return rpcError(null, PARSE_ERROR, "The request body is not JSON this service can read.", 400);
@@ -528,5 +541,5 @@ export async function mcpRoute(request, env) {
   if (typeof message.id !== "string" && typeof message.id !== "number") {
     return rpcError(null, INVALID_REQUEST, "The id of a JSON-RPC request must be a string or a number.", 400);
   }
-  return dispatch(message, env, token.userId);
+  return dispatch(message, env, token);
 }

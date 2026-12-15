@@ -98,7 +98,10 @@ struct ProjectEditorView: View {
         }
         .onChange(of: autoRepositories) { _, enabled in
             guard setupSessionIsCurrent else { return }
-            SetupSuggestionPreferences().setRepositories(enabled, scope: setupScope)
+            let preferences = SetupSuggestionPreferences()
+            if preferences.repositories(scope: setupScope) != enabled {
+                preferences.setRepositories(enabled, scope: setupScope)
+            }
             if enabled && !repoLoaded && !repoLoading { lookupRepositories() }
         }
         .task {
@@ -254,7 +257,7 @@ struct ProjectEditorView: View {
                 .font(Grafito.font(13)).foregroundStyle(Grafito.muted)
             if repoLoading { ProgressView().controlSize(.small) }
             if let repoError { Text(repoError).font(Grafito.font(13)).foregroundStyle(Grafito.error) }
-            if repoLoaded {
+            if repoLoaded && !repos.isEmpty {
                 TextField(PublicUICopy.text("Search all listed repositories", "Buscar en todos los repositorios listados"), text: $repoSearch)
                 let matches = SetupRepositoryLookup.visible(repos, name: name, aliases: aliases, search: repoSearch)
                 if matches.isEmpty {

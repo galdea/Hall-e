@@ -266,12 +266,12 @@ public sealed class AudioRecorder : IDisposable
         try
         {
             await Task.Run(() => FinalizeTracks(targetPath, microphonePath, systemPath)).ConfigureAwait(false);
+            TryDelete(manifestPath);
             TryDelete(microphonePath);
             if (systemPath is not null)
             {
                 TryDelete(systemPath);
             }
-            TryDelete(manifestPath);
         }
         catch (Exception exception)
         {
@@ -327,6 +327,7 @@ public sealed class AudioRecorder : IDisposable
                 }
 
                 FinalizeTracks(targetPath, hasMicrophone ? microphonePath : null, hasSystem ? systemPath : null);
+                TryDelete(manifestPath);
                 if (hasMicrophone)
                 {
                     TryDelete(microphonePath);
@@ -335,7 +336,6 @@ public sealed class AudioRecorder : IDisposable
                 {
                     TryDelete(systemPath);
                 }
-                TryDelete(manifestPath);
             }
             catch
             {

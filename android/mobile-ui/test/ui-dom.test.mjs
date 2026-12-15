@@ -207,8 +207,12 @@ test('project picker, record control and accessibility', { skip, timeout: 120000
     await t.test('share sheet sends the same native actions as the old buttons', async () => {
       await page.open(server.url);
       await page.eval(NATIVE);
-      await page.eval(`hallEReceive({preview:false,meetings:[{id:'m1',title:'Reunión sintética',date:${JSON.stringify(new Date().toISOString().slice(0, 10))},time:'10:00',status:'RECORDED',hasTranscript:true,actions:['PLAY','SHARE_AUDIO','DELETE']}],today:${JSON.stringify(new Date().toISOString().slice(0, 10))}})`);
-      for (const [row, action] of [['Compartir archivo .md', 'shareMarkdown'], ['Copiar transcripción', 'copyTranscript'], ['Compartir audio', 'shareAudio']]) {
+      await page.eval(`hallEReceive({preview:false,hallEAccount:{signedIn:true,needsSignIn:false,scope:'u',shareLinks:true},meetings:[{id:'m1',title:'Reunión sintética',date:${JSON.stringify(new Date().toISOString().slice(0, 10))},time:'10:00',status:'RECORDED',hasTranscript:true,hasAccountTranscript:true,actions:['PLAY','SHARE_AUDIO','DELETE']}],today:${JSON.stringify(new Date().toISOString().slice(0, 10))}})`);
+      await page.click('.meeting-actions .icon-button');
+      const rows = await page.eval(`[...document.querySelectorAll('.sheet .option-name')].map(el=>el.textContent.trim())`);
+      assert.deepEqual(rows, ['Compartir .md', 'Copiar transcripción', 'Guardar .md', 'Compartir enlace', 'Compartir audio']);
+      await page.click('.sheet .icon-button[aria-label="Cerrar"]');
+      for (const [row, action] of [['Compartir .md', 'shareMarkdown'], ['Copiar transcripción', 'copyTranscript'], ['Guardar .md', 'saveMarkdown'], ['Compartir enlace', 'shareLink'], ['Compartir audio', 'shareAudio']]) {
         await page.click('.meeting-actions .icon-button');
         assert.equal(await page.eval(`document.querySelector('.sheet button.option:not([disabled])')===document.activeElement`), true, 'focus starts on the first action');
         await page.clickText(row, '.sheet .option');

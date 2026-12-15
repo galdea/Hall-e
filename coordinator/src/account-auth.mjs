@@ -57,11 +57,12 @@ export function rosterUnconfigured(env) {
   return typeof rosterValue(env) !== 'string' && !relaxedLimits(env) && !publicEnrollment(env);
 }
 // A configured empty or unparsable roster admits nobody.
-function allowedEmails(env) {
+export function allowedEmailsList(env) {
   const value = rosterValue(env);
   if (value === undefined) return null;
   return typeof value === 'string' ? value.split(',').map(email => email.trim().toLowerCase()).filter(Boolean) : [];
 }
+const allowedEmails = allowedEmailsList;
 // Spent rate-limit buckets are swept when a sign-in starts, but a service nobody signs in to for
 // a while keeps them. The scheduled job clears a bounded slice so the table cannot only grow.
 export async function purgeAuthLimits(db) {
@@ -143,11 +144,20 @@ async function limit(db, bucket, max, now) {
 async function sessionFor(request, env, now, testers = allowedEmails(env)) {
   const match = /^Bearer ([A-Za-z0-9_-]{43})$/i.exec(request.headers.get('Authorization') || '');
   if (!match || !env.ACCOUNT_DB) return null;
+  return liveSession(env,now,testers,'token_digest',await digest(match[1]));
+}
+
+export function resumeCalendarSession(id,env) {
+  if (rosterUnconfigured(env)) return null;
+  return liveSession(env,Date.now(),allowedEmails(env),'session_id',id);
+}
+
+function liveSession(env,now,testers,column,value) {
   const eligibility = testers === null ? '' : ` AND EXISTS (
     SELECT 1 FROM json_each(?) AS tester JOIN account_emails AS e ON e.email = tester.value
     WHERE e.user_id = account_sessions.user_id)`;
   return statement(env.ACCOUNT_DB, `SELECT user_id AS userId, session_id AS sessionId, expires_at AS expiresAt
-    FROM account_sessions WHERE token_digest = ? AND expires_at > ?${eligibility}`, await digest(match[1]), now,
+    FROM account_sessions WHERE ${column} = ? AND expires_at > ?${eligibility}`, value, now,
     ...(testers === null ? [] : [JSON.stringify(testers)])).first();
 }
 
@@ -157,27 +167,83 @@ async function sessionFor(request, env, now, testers = allowedEmails(env)) {
 // match the session pattern, and this pattern rejects anything without the prefix.
 export const AGENT_TOKEN_PREFIX = 'halle_at_';
 const AGENT_TOKEN = /^halle_at_[A-Za-z0-9_-]{43}$/;
+const OAUTH_ACCESS_TOKEN = /^halle_oauth_[A-Za-z0-9_-]{43}$/;
 const AGENT_IDLE = 60_000;
 export async function agentTokenFor(request, env, now = Date.now()) {
   const match = /^Bearer (\S{1,200})$/i.exec(request.headers.get('Authorization') || '');
-  if (!match || !AGENT_TOKEN.test(match[1]) || !env.ACCOUNT_DB || rosterUnconfigured(env)) return null;
-  // The same roster eligibility a session gets: an owner taken off the list loses their tools too.
+  if (!match || !env.ACCOUNT_DB || rosterUnconfigured(env)) return null;
   const testers = allowedEmails(env);
-  const eligibility = testers === null ? '' : ` AND EXISTS (
-    SELECT 1 FROM json_each(?) AS tester JOIN account_emails AS e ON e.email = tester.value
-    WHERE e.user_id = account_agent_tokens.user_id)`;
-  return statement(env.ACCOUNT_DB, `SELECT token_id AS tokenId, user_id AS userId, last_used_at AS lastUsedAt
-    FROM account_agent_tokens WHERE token_digest = ? AND revoked_at IS NULL${eligibility}`,
-    await digest(match[1]), ...(testers === null ? [] : [JSON.stringify(testers)])).first();
+  if (AGENT_TOKEN.test(match[1])) {
+    // The same roster eligibility a session gets: an owner taken off the list loses their tools too.
+    const eligibility = testers === null ? '' : ` AND EXISTS (
+      SELECT 1 FROM json_each(?) AS tester JOIN account_emails AS e ON e.email = tester.value
+      WHERE e.user_id = account_agent_tokens.user_id)`;
+    return statement(env.ACCOUNT_DB, `SELECT token_id AS tokenId, user_id AS userId, last_used_at AS lastUsedAt
+      FROM account_agent_tokens WHERE token_digest = ? AND revoked_at IS NULL${eligibility}`,
+      await digest(match[1]), ...(testers === null ? [] : [JSON.stringify(testers)])).first();
+  }
+  if (OAUTH_ACCESS_TOKEN.test(match[1])) {
+    const eligibility = testers === null ? '' : ` AND EXISTS (
+      SELECT 1 FROM json_each(?) AS tester JOIN account_emails AS e ON e.email = tester.value
+      WHERE e.user_id = t.user_id)`;
+    try {
+      const row = await statement(env.ACCOUNT_DB, `SELECT t.token_id AS tokenId, t.grant_id AS grantId, t.user_id AS userId,
+          t.scopes_json AS scopesJson, t.last_used_at AS lastUsedAt
+        FROM mcp_oauth_tokens t
+        JOIN mcp_oauth_grants g ON g.grant_id = t.grant_id AND g.user_id = t.user_id
+        WHERE t.access_token_digest = ? AND t.revoked_at IS NULL AND g.revoked_at IS NULL AND t.expires_at > ?${eligibility}`,
+        await digest(match[1]), now, ...(testers === null ? [] : [JSON.stringify(testers)])).first();
+      if (!row) return null;
+      let scopes = ['context:read'];
+      try { scopes = JSON.parse(row.scopesJson || '["context:read"]'); } catch {}
+      return { tokenId: row.tokenId, grantId: row.grantId, userId: row.userId, lastUsedAt: row.lastUsedAt, scopes, isOAuth: true };
+    } catch (error) {
+      if (/no such table/i.test(String(error?.message ?? error ?? ''))) return null;
+      throw error;
+    }
+  }
+  return null;
 }
 
 // "Last used" is a reassurance in the apps, not an audit trail, so one write a minute is enough
 // and a busy tool never turns a read-only call into a write.
 export async function touchAgentToken(db, token, now = Date.now()) {
   if (token.lastUsedAt != null && now - token.lastUsedAt < AGENT_IDLE) return;
+  if (token.isOAuth) {
+    await db.batch([
+      statement(db, `UPDATE mcp_oauth_tokens SET last_used_at = ?
+        WHERE token_id = ? AND (last_used_at IS NULL OR last_used_at <= ?)`,
+        now, token.tokenId, now - AGENT_IDLE),
+      statement(db, `UPDATE mcp_oauth_grants SET last_used_at = ?
+        WHERE grant_id = ? AND (last_used_at IS NULL OR last_used_at <= ?)`,
+        now, token.grantId, now - AGENT_IDLE),
+    ]);
+    return;
+  }
   await statement(db, `UPDATE account_agent_tokens SET last_used_at = ?
     WHERE token_id = ? AND (last_used_at IS NULL OR last_used_at <= ?)`,
     now, token.tokenId, now - AGENT_IDLE).run();
+}
+
+export async function revokeUserMcpOAuth(db, userId, { sessionId = null, now = Date.now() } = {}) {
+  if (!db) return;
+  try {
+    if (sessionId) {
+      await db.batch([
+        statement(db, 'UPDATE mcp_oauth_grants SET revoked_at = COALESCE(revoked_at, ?) WHERE user_id = ? AND issued_by_session_id = ? AND revoked_at IS NULL', now, userId, sessionId),
+        statement(db, 'UPDATE mcp_oauth_tokens SET revoked_at = COALESCE(revoked_at, ?) WHERE user_id = ? AND issued_by_session_id = ? AND revoked_at IS NULL', now, userId, sessionId),
+        statement(db, 'DELETE FROM mcp_oauth_codes WHERE user_id = ? AND issued_by_session_id = ?', userId, sessionId),
+      ]);
+      return;
+    }
+    await db.batch([
+      statement(db, 'UPDATE mcp_oauth_grants SET revoked_at = COALESCE(revoked_at, ?) WHERE user_id = ? AND revoked_at IS NULL', now, userId),
+      statement(db, 'UPDATE mcp_oauth_tokens SET revoked_at = COALESCE(revoked_at, ?) WHERE user_id = ? AND revoked_at IS NULL', now, userId),
+      statement(db, 'DELETE FROM mcp_oauth_codes WHERE user_id = ?', userId),
+    ]);
+  } catch (error) {
+    if (!/no such table/i.test(String(error?.message ?? error ?? ''))) throw error;
+  }
 }
 
 // Sliding expiry: a device that checks in before its seat runs out keeps it, so a client in
@@ -361,12 +427,20 @@ export function createAccountAuth({ fetchImpl = (...args) => globalThis.fetch(..
           recordingProviders: availableRecordingProviders(env),
           audioDelivery: !env.ACCOUNT_LIBRARY_ONLY,
           recordingRequeue: !env.ACCOUNT_LIBRARY_ONLY,
-          shareLinks: shareLinksEnabled(env), mcp: mcpEnabled(env),
+          shareLinks: shareLinksEnabled(env), mcp: mcpEnabled(env), mcpOAuth: mcpEnabled(env),
           meetingPhotos: meetingPhotosEnabled(env),
           directCloudTranscription: directCloudTranscriptionEnabled(env),
           sharedProjects: sharedProjectsEnabled(env),
           idempotentInvitations: sharedProjectsEnabled(env) && Boolean(env.ACCOUNT_AUTH_SECRET) } });
+      let revokeAllMcpOAuth = false;
+      if (request.body) {
+        try {
+          const logoutBody = await bodyOf(request);
+          revokeAllMcpOAuth = logoutBody?.revokeAllMcpOAuth === true;
+        } catch {}
+      }
       await statement(db, 'DELETE FROM account_sessions WHERE session_id = ?', session.sessionId).run();
+      await revokeUserMcpOAuth(db, session.userId, { sessionId: revokeAllMcpOAuth ? null : session.sessionId, now });
       return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } });
     }
     const match = /^(email|google|microsoft)\/(start|verify)$/.exec(action);

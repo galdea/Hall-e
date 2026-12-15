@@ -770,4 +770,4 @@ const writeHandlers = {
 };
 
 registerMcpTools(READ_TOOLS, readHandlers, env => env?.ACCOUNT_CONTEXT_MCP === "on");
-registerMcpTools(WRITE_TOOLS, writeHandlers, env => env?.ACCOUNT_CONTEXT_MCP === "on" && env?.ACCOUNT_CONTEXT_MCP_WRITE === "on");
+registerMcpTools(WRITE_TOOLS, writeHandlers, env => env?.ACCOUNT_CONTEXT_MCP === "on" && env?.ACCOUNT_CONTEXT_MCP_WRITE === "on", { write: true });

@@ -67,6 +67,40 @@ test('seat limit is atomic for concurrent invitations; expiry frees seats and ex
   assert.notEqual((await call(`context/projects/${project}/invitations/${first.invitationId}/resend`,'POST',{},owner.token)).status,200);
 });
 
+test('pilot seat allocation atomically admits one final invite, allows existing participants and rejects a twenty-first account', async t => {
+  const {call,login}=setup(t); const owner=await login('owner@example.test'); const project=randomUUID();
+  assert.equal((await call(`projects/${project}`,'PUT',{baseRevision:0,name:'Atlas'},owner.token)).status,200);
+  const issue=email=>call(`context/projects/${project}/invitations`,'POST',{targetEmail:email},owner.token);
+  let lastMember;
+  for(let i=1;i<=18;i++) {
+    const email=`pilot-${i}@example.test`, member=await login(email), invitationResponse=await issue(email);
+    assert.equal(invitationResponse.status,201,await invitationResponse.clone().text());
+    const invitation=await invitationResponse.json();
+    assert.equal((await call('context/invitations/accept','POST',{token:invitation.token},member.token)).status,200);
+    lastMember=member;
+  }
+  const finalInvites=await Promise.all([issue('pilot-19@example.test'),issue('pilot-20@example.test')]);
+  assert.deepEqual(finalInvites.map(r=>r.status).sort(),[201,409]);
+  const successfulInvite=await finalInvites.find(r=>r.status===201).json();
+  const finalEmail=successfulInvite.targetEmail;
+  lastMember=await login(finalEmail);
+  assert.equal((await call('context/invitations/accept','POST',{token:successfulInvite.token},lastMember.token)).status,200);
+
+  assert.equal((await call('auth/session','GET',undefined,owner.token)).status,200);
+  assert.equal((await call('auth/session','GET',undefined,lastMember.token)).status,200);
+
+  const secondProject=randomUUID();
+  assert.equal((await call(`projects/${secondProject}`,'PUT',{baseRevision:0,name:'Second'},owner.token)).status,200);
+  const duplicate=await call(`context/projects/${secondProject}/invitations`,'POST',{targetEmail:'pilot-1@example.test'},owner.token);
+  assert.equal(duplicate.status,201,await duplicate.clone().text());
+
+  const twentyFirst=await issue('pilot-21@example.test');
+  assert.equal(twentyFirst.status,409,await twentyFirst.clone().text());
+  assert.deepEqual(await twentyFirst.json(),{error:'pilot_seat_limit'});
+  assert.equal((await call('auth/session','GET',undefined,owner.token)).status,200);
+  assert.equal((await call('auth/session','GET',undefined,lastMember.token)).status,200);
+});
+
 test('pilot history follows each invitation across devices and revocation closes both sessions', async t => {
   const {call,login}=setup(t);
   const owner=await login('owner@example.test');
@@ -114,4 +148,138 @@ test('pilot history follows each invitation across devices and revocation closes
     await checked(device,shared+'/'+visible.meetingId+query,'GET',undefined,[401]);
   }
   await checked(recent,'auth/session');
+});
+
+test('four independent sessions share one text library and deletion revokes all four', async t => {
+  const {call,login}=setup(t);
+  const sessions=[];
+  for (let i=0;i<4;i++) sessions.push(await login('owner@example.test'));
+  assert.equal(new Set(sessions.map(s=>s.token)).size,4);
+  assert.equal(new Set(sessions.map(s=>s.userId)).size,1);
+  const project={id:randomUUID(),name:'Atlas'};
+  const meeting=randomUUID(), recording=randomUUID();
+  const transcript='Tomemos notas. We will meet again el miércoles.';
+  const path='meetings/'+meeting;
+  assert.equal((await call('projects/'+project.id,'PUT',{baseRevision:0,name:project.name},sessions[0].token)).status,200);
+  assert.equal((await call(path,'PUT',{project,title:'Demo',baseRevision:0,mutationId:randomUUID(),
+    startAt:'2026-12-12T15:00:00.000Z',endAt:'2026-12-12T15:15:00.000Z'},sessions[1].token)).status,200);
+  const imported=await call(path+'/imports/'+recording,'PUT',{transcript,consent:true},sessions[2].token);
+  assert.ok([200,201].includes(imported.status));
+  for(const {token} of sessions) {
+    const {features}=await (await call('auth/session','GET',undefined,token)).json();
+    for(const key of ['audioStorage','audioDelivery','directCloudTranscription','meetingPhotos'])assert.equal(features[key],false);
+    assert.equal(features.accountDeletion,true);
+    const {projects}=await (await call('projects','GET',undefined,token)).json();
+    assert.ok(projects.some(p=>p.id===project.id && p.name===project.name));
+    const {meetings}=await (await call('meetings','GET',undefined,token)).json();
+    assert.equal(meetings.length,1);
+    assert.equal(meetings[0].id,meeting);
+    assert.equal(meetings[0].project.id,project.id);
+    const text=await call(path+'/recordings/'+recording+'/transcript','GET',undefined,token);
+    assert.equal((await text.text()).trim(),transcript);
+  }
+  const deletion=await call('account/delete','POST',{confirmation:'DELETE'},sessions[3].token);
+  assert.equal(deletion.status,202);
+  assert.equal((await deletion.json()).status,'deleting');
+  for(const {token} of sessions)assert.equal((await call('meetings','GET',undefined,token)).status,401);
+});
+
+test('calendar management is per active member, single-use, scoped and revocable',async t=>{
+  const {env,db,login,call}=setup(t);
+  const owner=await login('owner@example.test'), member=await login('member@example.test');
+  const project=randomUUID();
+  const launch=()=>call('calendar-sync/manage','POST',{},member.token);
+  const web=(action,key,body={},site=origin)=>worker.fetch(new Request(origin+'/calendar-sync/manage/'+action,{
+    method:'POST',headers:{Origin:site,'Content-Type':'application/json',Authorization:'Bearer '+key},body:JSON.stringify(body)
+  }),env);
+  assert.equal((await call('calendar-sync','GET',undefined,owner.token)).status,404);
+  Object.assign(env,{CALENDAR_SYNC:'on',CALENDAR_TOKEN_ENCRYPTION_KEY:'A'.repeat(43)});
+  await call('projects/'+project,'PUT',{baseRevision:0,name:'Atlas'},owner.token);
+  const invite=await (await call('context/projects/'+project+'/invitations','POST',{targetEmail:'member@example.test'},owner.token)).json();
+  assert.equal((await launch()).status,404);
+  await call('context/invitations/accept','POST',{token:invite.token},member.token);
+  await db.prepare("UPDATE imba_project_memberships SET status='active' WHERE member_user_id=?").bind(member.userId).run();
+  env.CALENDAR_TRIAL_EVENTS='["fake"]';
+  assert.equal((await launch()).status,404);
+  delete env.CALENDAR_TRIAL_EVENTS;
+  for(const id of ['one','two'])await db.prepare("INSERT INTO calendar_provider_grants VALUES(?,?,'google',?,?,'private',1,1)")
+    .bind(id,owner.userId,id,id+'@example.test').run();
+  const url=new URL((await (await launch()).json()).url);
+  assert.equal(url.origin+url.pathname,origin+'/calendar-sync/manage');
+  assert.match(url.hash,/^#[a-f0-9]{64}$/);
+  const code=url.hash.slice(1);
+  assert.equal((await web('exchange',code,{},'https://wrong.test')).status,403);
+  assert.equal((await web('state',code)).status,401);
+  const {token}=await (await web('exchange',code)).json();
+  assert.equal((await web('exchange',code)).status,401);
+  assert.equal((await call('auth/session','GET',undefined,token)).status,401);
+  const state=await (await web('state',token)).json();
+  assert.deepEqual(state.accounts,[]);
+  assert.deepEqual(state.availableProviders,['google']);
+  assert.equal((await web('save',token,{mode:'notify',targets:['one','two']})).status,400);
+  const connect=await web('connect',token,{provider:'google'});
+  assert.equal(new URL((await connect.json()).url).hostname,'accounts.google.com');
+  await db.exec('UPDATE calendar_management SET expires_at=0');
+  assert.equal((await web('state',token)).status,401);
+  const fresh=async()=> (await (await web('exchange',new URL((await (await launch()).json()).url).hash.slice(1))).json()).token;
+  const scoped=await fresh();
+  await db.prepare("UPDATE imba_project_memberships SET status='pending_approval' WHERE member_user_id=?").bind(member.userId).run();
+  assert.equal((await web('state',scoped)).status,401);
+  await db.prepare("UPDATE imba_project_memberships SET status='active' WHERE member_user_id=?").bind(member.userId).run();
+  await db.prepare('DELETE FROM account_sessions WHERE user_id=?').bind(member.userId).run();
+  assert.equal((await web('state',scoped)).status,401);
+});
+
+test('standard account worker connects both providers from the browser and removes subscriptions',async t=>{
+  const {env,login}=setup(t);
+  const user=await login('owner@example.test');
+  Object.assign(env,{CALENDAR_SYNC:'on',CALENDAR_TOKEN_ENCRYPTION_KEY:'A'.repeat(43),
+    ACCOUNT_MICROSOFT_CLIENT_ID:'fixture',ACCOUNT_MICROSOFT_CLIENT_SECRET:'fixture'});
+  const jobs=[],ctx={waitUntil:p=>jobs.push(p)};
+  const post=(path,token,body={})=>accountWorker.fetch(new Request(origin+path,{method:'POST',
+    headers:{Authorization:'Bearer '+token,Origin:origin,'Content-Type':'application/json'},body:JSON.stringify(body)}),env,ctx);
+  const link=new URL((await (await post('/account/v1/calendar-sync/manage',user.token)).json()).url);
+  const page=await accountWorker.fetch(new Request(link.origin+link.pathname),env,ctx);
+  assert.match(page.headers.get('Content-Security-Policy'),/frame-ancestors 'none'/);
+  const {token}=await (await post(link.pathname+'/exchange',link.hash.slice(1))).json();
+  const request=(action,body)=>post(link.pathname+'/'+action,token,body);
+  const state=async()=> (await request('state')).json();
+  const original=globalThis.fetch, stopped=[];
+  t.after(()=>{globalThis.fetch=original;});
+  globalThis.fetch=async(input,init)=>{
+    const u=new URL(input);
+    if(u.pathname.endsWith('/token'))return Response.json({access_token:'access',refresh_token:'fixture-refresh',
+      scope:u.hostname.includes('google')?'https://www.googleapis.com/auth/calendar.events':'Calendars.ReadWrite User.Read'});
+    if(u.pathname.endsWith('/userinfo'))return Response.json({email_verified:true,sub:'google',email:'a@example.test'});
+    if(u.pathname.endsWith('/me'))return Response.json({id:'ms',mail:'b@example.test'});
+    if(u.pathname.endsWith('/watch'))return Response.json({...JSON.parse(init.body),resourceId:'google'});
+    if(u.pathname.endsWith('/subscriptions'))return Response.json({...JSON.parse(init.body),id:'subscription'});
+    if(u.pathname.endsWith('/events'))return Response.json({items:[]});
+    if(u.pathname.endsWith('/calendarView'))return Response.json({value:[]});
+    if(u.pathname.endsWith('/channels/stop')||u.pathname.endsWith('/subscriptions/subscription')){
+      stopped.push(u.hostname);
+      return new Response(null,{status:204});
+    }
+    throw Error('unexpected provider request');
+  };
+  for(const provider of ['google','outlook']){
+    const auth=new URL((await (await request('connect',{provider})).json()).url);
+    const callback=new URL(auth.searchParams.get('redirect_uri'));
+    callback.searchParams.set('state',auth.searchParams.get('state'));
+    callback.searchParams.set('code','fixture-code');
+    assert.equal((await accountWorker.fetch(new Request(callback),env,ctx)).status,200);
+  }
+  const targets=(await state()).accounts.map(a=>a.id);
+  assert.equal(targets.length,2);
+  assert.equal((await request('save',{mode:'decline',targets})).status,409);
+  assert.equal((await request('save',{mode:'notify',targets})).status,202);
+  await Promise.all(jobs);
+  const active=await state();
+  assert.equal(active.mode,'notify');
+  assert.equal(active.failed,false);
+  assert.ok(active.lastSync);
+  assert.equal((await request('save',{mode:'remove'})).status,202);
+  await Promise.all(jobs);
+  assert.equal((await state()).mode,'off');
+  assert.equal(new Set(stopped).size,2);
 });

@@ -3,6 +3,7 @@ import GRDB
 
 struct CalendarSettingsView: View {
     @State private var appState = AppState.shared
+    @State private var calendarCloud = CalendarCloudState.shared
 
     /// Mac calendars have their own toggles in Calendar accounts; listing the
     /// pseudo-account here as well would be the same control in two places.
@@ -12,13 +13,37 @@ struct CalendarSettingsView: View {
 
     var body: some View {
         Form {
+            if let owner = AccountAgendaModel.shared.partition, calendarCloud.owner == owner,
+               let snapshot = calendarCloud.snapshot {
+                CalendarCloudSection(owner: owner, snapshot: snapshot).id(owner)
+            }
+            if calendarCloud.problem {
+                Section {
+                    Text(PublicUICopy.text("Calendar protection status is unavailable. Try again when you're online.",
+                                           "No se pudo comprobar la protección del horario. Inténtalo cuando tengas conexión."))
+                        .foregroundStyle(.red)
+                    Button(PublicUICopy.text("Refresh", "Actualizar")) {
+                        Task { await calendarCloud.refresh(owner: AccountAgendaModel.shared.partition) }
+                    }
+                }
+            }
             if accounts.isEmpty {
-                ContentUnavailableView(PublicUICopy.text("No calendar accounts", "Sin cuentas de calendario"),
-                                       systemImage: "calendar.badge.exclamationmark",
-                                       description: Text(PublicUICopy.text(
-                                        "Connect an account before choosing calendars.",
-                                        "Conecta una cuenta antes de elegir calendarios.")))
+                if calendarCloud.snapshot == nil {
+                    ContentUnavailableView(PublicUICopy.text("No calendar accounts", "Sin cuentas de calendario"),
+                                           systemImage: "calendar.badge.exclamationmark",
+                                           description: Text(PublicUICopy.text(
+                                            "Connect an account before choosing calendars.",
+                                            "Conecta una cuenta antes de elegir calendarios.")))
+                }
             } else {
+                if let owner = AccountAgendaModel.shared.partition,
+                   calendarCloud.owner == owner, !calendarCloud.problem,
+                   (calendarCloud.unavailable || calendarCloud.snapshot?.active == false || GoogleProtection.read(owner) != nil) {
+                    let addresses = accounts.filter { $0.ownerPartition == owner }.map { $0.email.lowercased() }.sorted()
+                    if !addresses.isEmpty || GoogleProtection.read(owner) != nil {
+                        CalendarProtectionSection(owner: owner, emails: addresses).id(owner)
+                    }
+                }
                 ForEach(accounts) { account in
                     Section(account.displayName ?? account.email) {
                         let calendars = appState.calendars(for: account.email)

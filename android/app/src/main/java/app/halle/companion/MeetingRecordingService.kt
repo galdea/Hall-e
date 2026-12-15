@@ -53,6 +53,18 @@ class MeetingRecordingService : Service() {
     private var sharedLeaseRenewal: AutoCloseable? = null
     private var screenReminder: RecordingScreenReminder? = null
     private val handler = Handler(Looper.getMainLooper())
+    private val quietReminder = QuietRecordingReminder()
+    private val quietPoll = object : Runnable {
+        override fun run() {
+            val id = meetingId ?: return
+            val media = recorder
+            val usable = media != null && micConflict?.state == MicRecordingState.RECORDING
+            val amplitude = if (usable) runCatching { media!!.maxAmplitude }.getOrNull() else null
+            if (amplitude == null || amplitude > 120) dismissQuietAlert()
+            if (quietReminder.sample(SystemClock.elapsedRealtime(), amplitude)) showQuietAlert(id)
+            handler.postDelayed(this, 1_000L)
+        }
+    }
     private val sessions by lazy { AccountSessions(this) }
     private val ownerChanges = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == null || key == "active") handler.post {
@@ -97,6 +109,10 @@ class MeetingRecordingService : Service() {
                     micConflict?.onUserKeepRecording(SystemClock.elapsedRealtime())?.let(::applyMicConflictEffects)
                         ?: dismissConflictAlert()
                 }
+            }
+            ACTION_QUIET_KEEP -> {
+                val requestedId = intent.getStringExtra(EXTRA_MEETING_ID)
+                if (notificationStopTargetsActiveRecording(requestedId, meetingId)) dismissQuietAlert()
             }
             ACTION_RESUME -> {
                 val requestedId = intent.getStringExtra(EXTRA_MEETING_ID)
@@ -222,6 +238,8 @@ class MeetingRecordingService : Service() {
             micConflict = MicConflictController(captureStartedElapsedMs)
             activePersonalMeetingId = id.takeIf { accountScope == null }
             registerSilenceMonitor(media)
+            quietReminder.reset()
+            handler.postDelayed(quietPoll, 1_000L)
             screenReminder = runCatching { RecordingScreenReminder(this, handler).also { it.start() } }.getOrNull()
             if (assignedLease != null) {
                 sharedLeaseRenewal = sharedLeaseClient?.renewWhileRecording(
@@ -436,9 +454,45 @@ class MeetingRecordingService : Service() {
         runCatching { getSystemService(NotificationManager::class.java)?.cancel(CONFLICT_NOTIFICATION_ID) }
     }
 
+    private fun showQuietAlert(id: String) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            getSystemService(NotificationManager::class.java)?.createNotificationChannel(
+                NotificationChannel(QUIET_CHANNEL_ID, "Recordatorios de grabación", NotificationManager.IMPORTANCE_HIGH)
+                    .apply { description = "Pregunta si la reunión continúa cuando no se escucha sonido." },
+            )
+        }
+        val stop = Intent(this, MeetingRecordingService::class.java).setAction(ACTION_STOP)
+            .setData(Uri.parse("halle://recording/quiet-stop/${Uri.encode(id)}"))
+            .putExtra(EXTRA_MEETING_ID, id)
+        val keep = Intent(this, MeetingRecordingService::class.java).setAction(ACTION_QUIET_KEEP)
+            .setData(Uri.parse("halle://recording/quiet-keep/${Uri.encode(id)}"))
+            .putExtra(EXTRA_MEETING_ID, id)
+        val note = NotificationCompat.Builder(this, QUIET_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setContentTitle("¿Sigues en la reunión?")
+            .setContentText("No se escucha sonido. La grabación continúa.")
+            .setStyle(NotificationCompat.BigTextStyle().bigText("No se escucha sonido. La grabación continúa. ¿Quieres detenerla?"))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setAutoCancel(false)
+            .addAction(android.R.drawable.ic_media_pause, "Detener grabación", PendingIntent.getService(
+                this, id.hashCode() xor 0x67, stop, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
+            .addAction(android.R.drawable.ic_media_play, "Seguir grabando", PendingIntent.getService(
+                this, id.hashCode() xor 0x68, keep, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
+            .build()
+        runCatching { getSystemService(NotificationManager::class.java)?.notify(QUIET_NOTIFICATION_ID, note) }
+    }
+
+    private fun dismissQuietAlert() {
+        runCatching { getSystemService(NotificationManager::class.java)?.cancel(QUIET_NOTIFICATION_ID) }
+    }
+
     private fun finishRecording(interruption: String?) {
         val id = meetingId ?: run { stopSelf(); return }
         activePersonalMeetingId = null
+        handler.removeCallbacks(quietPoll)
+        quietReminder.reset()
+        dismissQuietAlert()
         endScreen(updateNotification = false)
         cancelScheduledResume()
         dismissConflictAlert()
@@ -683,6 +737,8 @@ class MeetingRecordingService : Service() {
         sessions.unobserveActive(ownerChanges)
         cancelScheduledResume()
         dismissConflictAlert()
+        handler.removeCallbacks(quietPoll)
+        dismissQuietAlert()
         if (meetingId != null) {
             finishRecording("Android stopped the recording service. The saved audio may be incomplete.")
         } else {
@@ -710,14 +766,17 @@ class MeetingRecordingService : Service() {
         private const val ACTION_START = "app.halle.companion.action.START_RECORDING"
         internal const val ACTION_STOP = "app.halle.companion.action.STOP_RECORDING"
         internal const val ACTION_KEEP_RECORDING = "app.halle.companion.action.KEEP_RECORDING"
+        private const val ACTION_QUIET_KEEP = "app.halle.companion.action.QUIET_KEEP"
         internal const val ACTION_RESUME = "app.halle.companion.action.RESUME_RECORDING"
         internal const val EXTRA_MEETING_ID = "meetingId"
         private const val EXTRA_ACCOUNT_SCOPE = "accountScope"
         private const val EXTRA_CAPTURE_OWNER = "captureOwner"
         private const val CHANNEL_ID = "meeting-recording"
         internal const val CONFLICT_CHANNEL_ID = "meeting-mic-conflict"
+        private const val QUIET_CHANNEL_ID = "meeting-quiet-reminder"
         private const val NOTIFICATION_ID = 0x4842
         internal const val CONFLICT_NOTIFICATION_ID = 0x4843
+        private const val QUIET_NOTIFICATION_ID = 0x4844
         internal const val CONFLICT_ALERT_TITLE = "Imba-Context está grabando una reunión"
         internal const val CONFLICT_ALERT_TEXT = "Imba-Context está grabando una reunión — en pausa mientras otra app usa el micrófono"
         internal const val ACTION_LABEL_STOP = "Detener reunión"

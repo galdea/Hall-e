@@ -37,7 +37,7 @@ struct PermissionStringsTests {
         // running apps; the code already models Chrome and Zoom targets too.
         #expect(!description.contains("WhatsApp"),
                 "the one audio-capture dialog cannot name a single app")
-        #expect(description.contains("Imba-Context"))
+        #expect(description.contains("Imba Context"))
         #expect(description.lowercased().contains("consent"))
     }
 
@@ -51,6 +51,10 @@ struct PermissionStringsTests {
         #expect(Set(english.keys) == Set(Self.usageKeys))
         #expect(Set(spanish.keys) == Set(Self.usageKeys))
 
+        let calendarKey = "NSCalendarsFullAccessUsageDescription"
+        #expect(english[calendarKey]?.contains("creates and removes its own busy blocks") == true)
+        #expect(spanish[calendarKey]?.contains("crea y quita sus propios bloques") == true)
+
         for key in Self.usageKeys {
             // The English rendering is the base Info.plist value, so macOS shows
             // the same sentence whichever one it resolves.
@@ -58,7 +62,7 @@ struct PermissionStringsTests {
             let translated = try #require(spanish[key])
             #expect(!translated.isEmpty)
             #expect(translated != english[key], "\(key) is not translated")
-            #expect(translated.contains("Imba-Context"))
+            #expect(translated.contains("Imba Context"))
         }
     }
 

@@ -5,6 +5,12 @@ var passed = 0;
 try
 {
     var store = new LibraryStore(root);
+    OutlookAdapterChecks.Run(Check);
+    var busy = new BusySlot(DateTime.UnixEpoch, DateTime.UnixEpoch.AddMinutes(30));
+    Check(BusySlot.Missing([busy, busy], [], []).SetEquals([busy]), "Deduplicate simultaneous sources");
+    Check(!BusySlot.Missing([busy], [busy], []).Any() && !BusySlot.Missing([busy], [], [busy]).Any(), "No echo or duplicate");
+    Check(busy.Note("device") != (busy with { EndUtc = busy.EndUtc.AddMinutes(1) }).Note("device"), "Edited block loses ownership");
+
     Check(store.ListMeetings().Count == 0 && store.ListProjects().Count == 0, "Fresh profile contains no personal/sample data");
     var settings = store.LoadSettings();
     Check(settings.Provider == TranscriptionProvider.Local && !settings.DeepgramConsent && !settings.SpeechmaticsConsent,
@@ -74,6 +80,49 @@ try
     var mock = new AccountMock();
     using (var account = new AccountClient("https://account.example.test", mock))
     {
+        Check(AccountClient.TryValidateSignInCode(" 00123456 ", out var trimmedCode) && trimmedCode == "00123456",
+            "8-digit sign-in code trims whitespace and preserves leading zeros");
+        foreach (var badCode in new[] { "", "1234567", "123456789", "1234abcd", "1234-5678" })
+        {
+            var beforeCount = mock.Requests.Count;
+            Throws<InvalidOperationException>(() => account.FinishBrowser("poll", badCode).GetAwaiter().GetResult(),
+                "Browser finish rejects non-8-digit code before network");
+            Throws<InvalidOperationException>(() => account.Verify("challenge", badCode).GetAwaiter().GetResult(),
+                "Email verify rejects non-8-digit code before network");
+            Check(mock.Requests.Count == beforeCount, "Invalid 8-digit code makes no network request");
+        }
+        Throws<InvalidOperationException>(() => account.Start("   ").GetAwaiter().GetResult(),
+            "Email start rejects blank address before network");
+
+        mock.NextStatus = System.Net.HttpStatusCode.Accepted;
+        mock.NextBody = "{\"status\":\"pending\"}";
+        try
+        {
+            await account.FinishBrowser("poll", "12345678");
+            throw new Exception("Expected 202 pending exception");
+        }
+        catch (AccountHttpException ex) when (ex.Status == 202 && ex.Message.Contains("browser", StringComparison.OrdinalIgnoreCase))
+        {
+            Check(true, "202 pending browser confirmation raises clear pending error");
+        }
+
+        mock.NextStatus = System.Net.HttpStatusCode.Unauthorized;
+        mock.NextBody = "{\"error\":\"invalid_confirmation\"}";
+        try
+        {
+            await account.FinishBrowser("poll", "87654321");
+            throw new Exception("Expected 401 invalid_confirmation exception");
+        }
+        catch (AccountHttpException ex) when (ex.Status == 401 && ex.ErrorCode == "invalid_confirmation" && ex.Message.Contains("8-digit"))
+        {
+            Check(true, "401 invalid_confirmation reports clear 8-digit code error");
+        }
+
+        var emailChallenge = await account.Start("pilot@example.test");
+        Check(emailChallenge.ChallengeId == "challenge-1", "Email sign-in starts with normalized address");
+        var emailCreds = await account.Verify(emailChallenge.ChallengeId, " 00123456 ");
+        Check(emailCreds.UserId == "user", "Email verify accepts trimmed 8-digit code");
+
         var browser = await account.StartBrowser();
         Check(browser.PollToken == "poll", "Google sign-in starts at the account service");
         var credentials = await account.FinishBrowser(browser.PollToken, "12345678");
@@ -83,8 +132,20 @@ try
         var shared = (await account.SharedProjects(credentials.Token)).Items.Single();
         var sharedMeeting = (await account.SharedMeetingsFor(credentials.Token, shared)).Meetings.Single();
         Check((await account.SharedMeetingFor(credentials.Token, shared, sharedMeeting)).Meeting.TranscriptText == "Shared transcript", "Shared project transcript is accessible by scoped membership");
+        var code = new string('b',64);
+        var link = "https://account.example.test/calendar-sync/manage#" + code;
+        mock.Link = link;
+        Check(await account.CalendarSyncManageUrl(credentials.Token) == link, "Open calendar settings on the configured account service");
+        foreach (var unsafeLink in new[]{link.Replace("account.", "other."), link.Replace("https:", "http:"), link.Replace("manage#", "manage?key="), link[..^1]}) {
+            mock.Link = unsafeLink;
+            Throws<InvalidDataException>(() => account.CalendarSyncManageUrl(credentials.Token).GetAwaiter().GetResult(), "Reject untrusted calendar settings link");
+        }
         await account.CreateProject(credentials.Token, "Project");
         await account.CreateMeeting(credentials.Token, meeting, null);
+        var publishRequestsBefore = mock.Requests.Count;
+        Throws<InvalidOperationException>(() => account.Publish(credentials.Token, meeting.Id, Guid.NewGuid().ToString(), "Test transcript", confirmed: false).GetAwaiter().GetResult(),
+            "Publish rejects unconfirmed transcript copy before network");
+        Check(mock.Requests.Count == publishRequestsBefore, "Unconfirmed publish makes no network request");
         await account.Publish(credentials.Token, meeting.Id, Guid.NewGuid().ToString(), "Test transcript");
         Check(mock.Requests.Any(x => x.Contains("\"consent\":true") && x.Contains("Test transcript")), "Transcript copy sends explicit consent");
         Check(mock.Requests.All(x => !x.Contains("audio.wav") && !x.Contains("secret note")), "Account calls do not send audio or notes");
@@ -114,16 +175,29 @@ void Throws<T>(Action action, string description) where T : Exception
 
 sealed class AccountMock : HttpMessageHandler
 {
+    public string Link { get; set; } = "";
+    public System.Net.HttpStatusCode? NextStatus { get; set; }
+    public string? NextBody { get; set; }
     public List<string> Requests { get; } = [];
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         var body = request.Content == null ? "" : await request.Content.ReadAsStringAsync(cancellationToken);
         Requests.Add(request.RequestUri + " " + body);
+        if (NextStatus is { } status)
+        {
+            var overrideBody = NextBody ?? "{}";
+            NextStatus = null;
+            NextBody = null;
+            return new HttpResponseMessage(status) { Content = new StringContent(overrideBody, System.Text.Encoding.UTF8, "application/json") };
+        }
         var path = request.RequestUri!.AbsolutePath;
-        var json = path.EndsWith("/invitations/pending") ? "{\"invitations\":[{\"invitationId\":\"00000000-0000-0000-0000-000000000001\",\"projectName\":\"Project\",\"role\":\"member\"}]}" :
+        var json = path.EndsWith("/calendar-sync/manage") ? System.Text.Json.JsonSerializer.Serialize(new { url = Link }) :
+            path.EndsWith("/invitations/pending") ? "{\"invitations\":[{\"invitationId\":\"00000000-0000-0000-0000-000000000001\",\"projectName\":\"Project\",\"role\":\"member\"}]}" :
             path.EndsWith("/memberships/mine") ? "{\"memberships\":[{\"projectId\":\"00000000-0000-0000-0000-000000000002\",\"projectName\":\"Project\",\"ownerUserId\":\"owner\",\"status\":\"active\",\"role\":\"member\"}]}" :
             path.EndsWith("/meetings/shared") ? "{\"meetings\":[{\"meetingId\":\"00000000-0000-0000-0000-000000000003\",\"title\":\"Meeting\",\"startAt\":\"2026-01-01T00:00:00Z\"}]}" :
             path.EndsWith("/shared/00000000-0000-0000-0000-000000000003") ? "{\"meeting\":{\"meetingId\":\"00000000-0000-0000-0000-000000000003\",\"title\":\"Meeting\",\"startAt\":\"2026-01-01T00:00:00Z\",\"transcriptText\":\"Shared transcript\"}}" :
+            path.EndsWith("/auth/email/start") ? "{\"challengeId\":\"challenge-1\"}" :
+            path.EndsWith("/auth/email/verify") ? "{\"userId\":\"user\",\"token\":\"token\",\"expiresAt\":9999999999999}" :
             request.RequestUri!.AbsolutePath.EndsWith("/start") ? "{\"url\":\"https://accounts.google.com/o/oauth2/v2/auth?state=test\",\"pollToken\":\"poll\"}" :
             request.RequestUri.AbsolutePath.EndsWith("/finish") ? "{\"userId\":\"user\",\"token\":\"token\",\"expiresAt\":9999999999999}" : "{}";
         return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json") };

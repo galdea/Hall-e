@@ -17,6 +17,7 @@ struct TeamPicker: View {
     @State private var enabled: String?
     @State private var searched = false
     @State private var retry = 0
+    @State private var search = ""
 
     private var accounts: [ConnectedAccount] {
         AppState.shared.accounts.filter { $0.email != MacCalendarProvider.accountID }
@@ -47,12 +48,20 @@ struct TeamPicker: View {
     var body: some View {
         let rows = TeamSuggestion.suggestions(name: name, aliases: aliases, projectID: projectID,
                                              agenda: AppState.shared.agenda, mail: mail, saved: saved, excluded: blocked)
+        let visibleRows = TeamSuggestion.filter(rows, query: search)
         VStack(alignment: .leading, spacing: 10) {
             if current {
                 connections
                 if let error { Text(error).foregroundStyle(Grafito.error).font(Grafito.font(14)).fixedSize(horizontal: false, vertical: true) }
             }
-            TeamChecklist(rows: rows, choice: $choice, empty: name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            if rows.count > 3 || !search.isEmpty {
+                TextField(t("Search suggested contacts", "Buscar contactos sugeridos"), text: $search)
+                    .textFieldStyle(.plain).padding(8)
+                    .background(Grafito.field, in: RoundedRectangle(cornerRadius: 10))
+            }
+            TeamChecklist(rows: visibleRows, choice: $choice, empty: !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? t("No matching contacts.", "No hay contactos que coincidan.")
+                : name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 ? t("Enter the project name above to find people in your calendar.", "Escribe el nombre arriba para buscar personas en tu calendario.")
                 : searching ? t("Looking for people…", "Buscando personas…")
                 : t("No matches yet. You can add an email below.", "Aún no hay coincidencias. Puedes agregar un correo abajo."))
@@ -65,7 +74,7 @@ struct TeamPicker: View {
         }
         .onChange(of: rows, initial: true) { _, newRows in choice.update(newRows) }
         .onChange(of: current) { _, valid in
-            if !valid { mail = .init(); choice = .init(); enabled = nil }
+            if !valid { mail = .init(); choice = .init(); enabled = nil; search = "" }
         }
         .task(id: query) { await search(query) }
     }

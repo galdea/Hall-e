@@ -3,7 +3,7 @@
    macOS resolves whichever matches the system language, and PermissionStringsTests
    fails the build when the two drift apart. */
 
-"NSCalendarsFullAccessUsageDescription" = "Imba Context reads calendars you select to show meetings, invitation links, and reminders. It does not edit events or read your email.";
+"NSCalendarsFullAccessUsageDescription" = "Imba Context reads calendars you select to show meetings, invitation links, and reminders. If you enable time protection, it also creates and removes its own busy blocks.";
 "NSMicrophoneUsageDescription" = "Imba Context records meeting audio only when you explicitly start a recording.";
 "NSAudioCaptureUsageDescription" = "With your consent, Imba Context records either all audio playing on your Mac or audio from the app you select. This includes sound you hear through headphones.";
 "NSSpeechRecognitionUsageDescription" = "Imba Context transcribes your meeting recordings on-device.";

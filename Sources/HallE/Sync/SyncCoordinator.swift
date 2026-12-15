@@ -88,7 +88,8 @@ actor SyncCoordinator {
 
         // Per-account isolation via a task group; one failure never blocks others.
         var accountErrors: [String: String] = [:]
-        await withTaskGroup(of: (String, String?).self) { group in
+        var occupancy: [CalendarOccupancy] = []
+        await withTaskGroup(of: (String, String?, [CalendarOccupancy]).self) { group in
             for account in accounts {
                 let accountCalendars = sources.filter { $0.accountEmail == account.email }
                 group.addTask {
@@ -96,7 +97,8 @@ actor SyncCoordinator {
                                            timeMin: timeMin, timeMax: timeMax, fetchedAt: fetchedAt)
                 }
             }
-            for await (email, errorMessage) in group {
+            for await (email, errorMessage, intervals) in group {
+                occupancy += intervals
                 if let errorMessage { accountErrors[email] = errorMessage }
                 try? await db.write { db in
                     if var acct = try ConnectedAccount.fetchOne(db, key: email), acct.ownerPartition == owner {
@@ -124,6 +126,10 @@ actor SyncCoordinator {
         // Schedule time-sensitive reminders before optional network/AI work.
         let agenda = await AppState.shared.agenda
         await NotificationScheduler.shared.reconcile(events: agenda) { $0.winnerAccountEmail }
+        let declined = await CalendarProtectionManager.shared.refresh(owner: owner, now: Date())
+        if accountErrors.isEmpty {
+            await CalendarOccupancy.notify(occupancy.filter { !declined.contains($0.key) }, owner: owner)
+        }
         await runAIClassificationIfEnabled()
     }
 
@@ -166,7 +172,8 @@ actor SyncCoordinator {
     /// Returns (email, errorMessage?) — errorMessage nil means success.
     private func syncAccount(_ account: ConnectedAccount, calendars: [CalendarSource],
                              timeMin: Date, timeMax: Date, fetchedAt: Date,
-                             justCreatedID: String? = nil) async -> (String, String?) {
+                             justCreatedID: String? = nil) async -> (String, String?, [CalendarOccupancy]) {
+        var occupancy: [CalendarOccupancy] = []
         let api = GoogleCalendarAPI(email: account.email, tokenStore: .shared)
         var lastError: String?
         for cal in calendars {
@@ -174,12 +181,20 @@ actor SyncCoordinator {
             do {
                 let mapped: [CalendarEvent]
                 if account.email == MacCalendarProvider.accountID {
-                    mapped = try await MacCalendarProvider.shared.events(calendarID: cal.calendarId, from: timeMin, to: timeMax, fetchedAt: fetchedAt)
+                    let entries = try await MacCalendarProvider.shared.events(calendarID: cal.calendarId, from: timeMin, to: timeMax, fetchedAt: fetchedAt)
+                    mapped = entries.map { $0.0 }
+                    occupancy += entries.compactMap { CalendarOccupancy($0.0, free: $0.1) }
                 } else {
                     let gevents = try await api.events(calendarId: cal.calendarId, timeMin: timeMin, timeMax: timeMax)
-                    await AccountAgendaModel.shared.observeGoogleEvents(gevents, email: account.email, calendarID: cal.calendarId, owner: account.ownerPartition)
-                    mapped = gevents.compactMap {
-                        EventMapper.map($0, accountEmail: account.email, calendarId: cal.calendarId, fetchedAt: fetchedAt)
+                        .filter { !$0.isProtectionBlock }
+                    await AccountAgendaModel.shared.observeGoogleEvents(gevents, email: account.email, calendarID: cal.calendarId, owner: account.ownerPartition, window: timeMin..<timeMax)
+                    mapped = gevents.compactMap { event in
+                        guard let row = EventMapper.map(event, accountEmail: account.email, calendarId: cal.calendarId,
+                                                        fetchedAt: fetchedAt) else { return nil }
+                        if let interval = CalendarOccupancy(row, free: event.transparency == "transparent") {
+                            occupancy.append(interval)
+                        }
+                        return row
                     }
                 }
                 // Transactional window replace for this (account, calendar).
@@ -197,13 +212,13 @@ actor SyncCoordinator {
                         try acct.save(db)
                     }
                 }
-                return (account.email, "Needs reconnect")
+                return (account.email, "Needs reconnect", [])
             } catch {
                 lastError = error.localizedDescription
                 Log.sync.error("sync \(account.email, privacy: .private) cal \(cal.calendarId, privacy: .private): \(error, privacy: .public)")
             }
         }
-        return (account.email, lastError)
+        return (account.email, lastError, occupancy)
     }
 
     /// A list response can arrive after a newer refresh or an acknowledged insert.

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { ensureImbaSchema, resolveAuthorizedProjectCorpus } from "./imba-authz.mjs";
-import { applyVersionedMutation } from "./imba-sync.mjs";
+import { applyVersionedMutation, isTombstoned, recordTombstone } from "./imba-sync.mjs";
 
 const VALID_VISIBILITY_MODES = new Set(["private_draft", "project_shared", "private_override"]);
 const VALID_AUDIENCE_NATURES = new Set(["unknown", "internal", "external"]);
@@ -88,6 +88,7 @@ async function publishMeetingWithMode(db, ownerUserId, {
   audienceMemberIds = [],
   mediaFields = null,
   publishedBy = ownerUserId,
+  dedupe = false,
   nowIso = new Date().toISOString(),
 }, automatic) {
   const authz = await resolveAuthorizedProjectCorpus(db, publishedBy, {
@@ -115,6 +116,29 @@ async function publishMeetingWithMode(db, ownerUserId, {
   }
 
   const resolvedOwner = authz.ownerUserId;
+  if (revisionId && await isTombstoned(db, resolvedOwner, projectId, "context_revision", revisionId)) {
+    return { ok: false, status: 409, error: "tombstoned_anti_resurrection" };
+  }
+  if (dedupe && revisionId) {
+    const existingPub = await db.prepare(
+      "SELECT id, audience_json FROM imba_publications WHERE user_id=? AND project_id=? AND meeting_id=? AND revision_id=? AND revoked_at IS NULL LIMIT 1"
+    ).bind(resolvedOwner, projectId, cleanMeetingId, revisionId).first();
+    if (existingPub) {
+      let existingAudience = [];
+      try { existingAudience = JSON.parse(existingPub.audience_json || "[]"); } catch {}
+      return {
+        ok: true,
+        deduplicated: true,
+        publicationId: existingPub.id,
+        ownerUserId: resolvedOwner,
+        projectId,
+        meetingId: cleanMeetingId,
+        artifactType: "meeting_full",
+        audienceUserIds: existingAudience,
+        includesAudioOrVideo: false,
+      };
+    }
+  }
   const preview = await previewPublicationAudience(db, publishedBy, projectId, { ownerUserId: resolvedOwner });
   if (!preview.ok) return preview;
 
@@ -203,6 +227,108 @@ export async function readPublishedMeeting(db, actorUserId, { ownerUserId = null
       publishedBy: row.published_by,
       publishedAt: row.published_at,
     },
+  };
+}
+
+export async function listPublishedMeetings(db, actorUserId, { ownerUserId = null, projectId }) {
+  const authz = await resolveAuthorizedProjectCorpus(db, actorUserId, {
+    ownerUserId,
+    projectId,
+    capability: "read",
+  });
+  if (!authz.allowed) return { ok: false, error: authz.reason, status: authz.status };
+
+  const { results: pubs } = await db.prepare(`
+    SELECT p.id, p.project_id, p.meeting_id, p.revision_id, p.audience_json, p.artifact_type,
+      p.summary_md, p.published_by, p.published_at, p.revoked_at
+    FROM imba_publications p
+    WHERE p.user_id=? AND p.project_id=? AND p.revoked_at IS NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM account_meetings m
+        WHERE m.user_id=p.user_id AND LOWER(m.id)=LOWER(p.meeting_id) AND m.deleted=1
+      )
+    ORDER BY p.published_at DESC, p.id ASC
+  `).bind(authz.ownerUserId, projectId).all();
+
+  const visible = authz.filterPublications(pubs);
+  return {
+    ok: true,
+    projectId: authz.project.id,
+    ownerUserId: authz.ownerUserId,
+    publications: visible.map(row => ({
+      id: row.id,
+      projectId: row.project_id,
+      meetingId: row.meeting_id,
+      revisionId: row.revision_id,
+      artifactType: row.artifact_type,
+      summaryMd: row.summary_md,
+      publishedBy: row.published_by,
+      publishedAt: row.published_at,
+    })),
+  };
+}
+
+export async function revokePublication(db, actorUserId, {
+  ownerUserId = null,
+  projectId,
+  publicationId,
+  nowIso = new Date().toISOString(),
+}) {
+  const authz = await resolveAuthorizedProjectCorpus(db, actorUserId, {
+    ownerUserId,
+    projectId,
+    capability: "publish",
+  });
+  if (!authz.allowed) return { ok: false, error: authz.reason, status: authz.status };
+
+  const row = await db.prepare(
+    "SELECT id, project_id, meeting_id, published_by, revoked_at FROM imba_publications WHERE user_id=? AND project_id=? AND id=?"
+  ).bind(authz.ownerUserId, projectId, publicationId).first();
+  if (!row) return { ok: false, error: "publication_not_found", status: 404 };
+
+  if (actorUserId !== authz.ownerUserId && !authz.isAdmin && row.published_by !== actorUserId) {
+    return { ok: false, error: "insufficient_role", status: 403 };
+  }
+
+  await db.prepare(
+    "UPDATE imba_publications SET revoked_at=COALESCE(revoked_at, ?) WHERE user_id=? AND project_id=? AND id=?"
+  ).bind(nowIso, authz.ownerUserId, projectId, publicationId).run();
+
+  const maxRevRow = await db.prepare(
+    "SELECT COALESCE(MAX(revision), 0) AS max_rev FROM imba_sync_outbox WHERE user_id=? AND scope_id=?"
+  ).bind(authz.ownerUserId, projectId).first();
+  const nextRevision = Number(maxRevRow?.max_rev ?? 0) + 1;
+
+  await recordTombstone(db, authz.ownerUserId, {
+    scopeId: projectId,
+    entityType: "publication",
+    entityId: publicationId,
+    deletedBy: actorUserId,
+    actorUserId,
+    revision: nextRevision,
+    nowIso,
+  });
+
+  await applyVersionedMutation(db, authz.ownerUserId, {
+    scopeId: projectId,
+    idempotencyKey: `publication_revoked:${projectId}:${publicationId}`,
+    eventType: "publication_revoked",
+    payload: {
+      projectId,
+      publicationId,
+      meetingId: row.meeting_id,
+      purgeCaches: true,
+    },
+    actorUserId,
+    nowIso,
+  });
+
+  return {
+    ok: true,
+    publicationId,
+    projectId,
+    revoked: true,
+    revokedAt: row.revoked_at ?? nowIso,
   };
 }
 

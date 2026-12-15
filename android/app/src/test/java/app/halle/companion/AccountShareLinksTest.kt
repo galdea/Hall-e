@@ -127,4 +127,50 @@ class AccountShareLinksTest {
         assertFalse(none.shareLinks || none.meetingPhotos)
         assertEquals(none, AccountFeatures.from(JSONObject().put("features", none.json())))
     }
+
+    @Test fun resolvePlanReusesActiveLocalAndDetectsRemoteLinksWithoutDuplicating() {
+        val now = 1_799_000_000_000L
+        // 1. Expired local copy is dropped and falls back to remote check.
+        val (_, createExpired) = service { JSONObject().put("shareId", "sh_old").put("url", url).put("expiresAt", now - 1_000L) }
+        links.create(meeting, recording, "UTC", request = createExpired)
+        assertNull(links.activeLink(meeting, recording, now))
+
+        // 2. Active remote share (ignoring revoked and expired entries) triggers ReplaceRemote instead of duplicating.
+        val remoteCalls = mutableListOf<Call>()
+        val plan = links.resolvePlan(meeting, recording, now) { path, method, body, _ ->
+            remoteCalls += Call(path, method, body)
+            JSONObject().put("shares", org.json.JSONArray()
+                .put(JSONObject().put("shareId", "sh_revoked").put("revokedAt", now - 10).put("expiresAt", now + 10_000))
+                .put(JSONObject().put("shareId", "sh_expired").put("revokedAt", JSONObject.NULL).put("expiresAt", now - 10))
+                .put(JSONObject().put("shareId", "sh_live").put("revokedAt", JSONObject.NULL).put("expiresAt", now + 60_000)))
+        }
+        assertEquals(1, remoteCalls.size)
+        assertEquals("GET", remoteCalls[0].method)
+        assertEquals(ShareLinkPlan.ReplaceRemote(listOf("sh_live")), plan)
+
+        // 3. replaceRemoteAndCreate revokes remote share (even if 404) and creates one new share link, which resolvePlan then reuses locally.
+        val replaceCalls = mutableListOf<Call>()
+        val created = links.replaceRemoteAndCreate(meeting, recording, "America/Santiago", listOf("sh_live", "sh_gone")) { path, method, body, _ ->
+            replaceCalls += Call(path, method, body)
+            when {
+                method == "DELETE" && path.endsWith("/sh_gone") -> throw AccountHttpError(404, "gone")
+                method == "DELETE" -> JSONObject()
+                method == "POST" -> JSONObject().put("shareId", "sh_new").put("url", url).put("expiresAt", now + 86_400_000L)
+                else -> error("unexpected $method $path")
+            }
+        }
+        assertEquals(3, replaceCalls.size)
+        assertEquals("DELETE", replaceCalls[0].method)
+        assertEquals("DELETE", replaceCalls[1].method)
+        assertEquals("POST", replaceCalls[2].method)
+        assertEquals(url, created.getString("url"))
+
+        val reuseCalls = mutableListOf<Call>()
+        val reused = links.resolvePlan(meeting, recording, now) { path, method, body, _ ->
+            reuseCalls += Call(path, method, body)
+            JSONObject()
+        }
+        assertEquals(ShareLinkPlan.Reuse(url), reused)
+        assertTrue("Reusing active local link must not hit network", reuseCalls.isEmpty())
+    }
 }

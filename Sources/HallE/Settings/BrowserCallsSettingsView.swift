@@ -66,6 +66,9 @@ struct BrowserCallsSettingsView: View {
             Text(PublicUICopy.text("Imba-Context accepts messages only from this exact extension ID. They never carry audio or page content.",
                                    "Imba-Context acepta mensajes solo de este ID de extensión exacto. Nunca llevan audio ni el contenido de la página."))
                 .font(.caption).foregroundStyle(.secondary)
+            Text(PublicUICopy.text("WhatsApp Web project linking is optional per project under Projects → Knowledge → Sources. It reads only the linked visible session, uses scoped searches in mixed DMs, and stores work facts only — never raw chat or attachments.",
+                                   "La vinculación de WhatsApp Web por proyecto es opcional en Proyectos → Conocimiento → Fuentes. Lee solo la sesión visible vinculada, usa búsquedas acotadas en chats directos mixtos y guarda solo hechos de trabajo — nunca chats completos ni adjuntos."))
+                .font(.caption).foregroundStyle(.secondary)
             } else {
                 Text(PublicUICopy.text("Available in the direct-download edition.",
                                        "Disponible en la edición de descarga directa."))

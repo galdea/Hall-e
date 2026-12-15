@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {transcriptCopyAvailable,copyTranscript,shareMarkdownAvailable,shareMarkdown,statusText,can,openCapture,data} from '../src/model.mjs';
+import {transcriptCopyAvailable,copyTranscript,shareMarkdownAvailable,shareMarkdown,saveMarkdownAvailable,saveMarkdown,shareLinkAvailable,shareLink,shareAny,statusText,can,openCapture,data} from '../src/model.mjs';
 
 // The transcript text itself never enters the WebView: these cover only the
 // decision to offer the buttons and the message that asks native to do the work.
@@ -106,5 +106,31 @@ test('Mac-recorded account meetings expose status and 1-tap Compartir .md direct
   };
   assert.equal(statusText(transcribing),'Transcribiendo en tu cuenta…');
   assert.equal(shareMarkdownAvailable(transcribing),false);
+  delete globalThis.HallENative;
+});
+
+test('Guardar .md and Compartir enlace follow HAL-11 UX-R1 rules without silent publishing',()=>{
+  const sent=[];
+  globalThis.HallENative={dispatch:(action,payload)=>sent.push([action,JSON.parse(payload)])};
+  data.hallEAccount={signedIn:true,needsSignIn:false,scope:'test-owner',shareLinks:true};
+  const localOnly={id:'local-1',hasPhoneTranscriptText:true,hasTranscript:true,hasAccountTranscript:false,actions:['PLAY']};
+  assert.equal(saveMarkdownAvailable(localOnly),true);
+  assert.equal(shareLinkAvailable(localOnly),false,'local-only recording must never offer Compartir enlace');
+  assert.equal(shareAny(localOnly),true);
+  saveMarkdown(localOnly);
+  shareLink(localOnly);
+  assert.deepEqual(sent,[['saveMarkdown',{id:'local-1'}]]);
+
+  const synced={id:'synced-1',hasTranscript:true,hasAccountTranscript:true};
+  assert.equal(shareLinkAvailable(synced),true);
+  shareLink(synced);
+  assert.deepEqual(sent.at(-1),['shareLink',{id:'synced-1'}]);
+
+  data.hallEAccount={signedIn:true,needsSignIn:false,scope:'test-owner',shareLinks:false};
+  assert.equal(shareLinkAvailable(synced),false);
+  data.hallEAccount={signedIn:true,needsSignIn:false,scope:'test-owner',shareLinks:true};
+  data.preview=true;
+  assert.equal(shareLinkAvailable(synced),false);
+  assert.equal(saveMarkdownAvailable(synced),false);
   delete globalThis.HallENative;
 });

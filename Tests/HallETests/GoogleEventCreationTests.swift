@@ -4,7 +4,7 @@ import GRDB
 @testable import HallE
 
 @MainActor
-@Suite("Google Calendar event creation")
+@Suite("Google Calendar event creation", .serialized)
 struct GoogleEventCreationTests {
     private let account = "organizer@example.test"
     private let calendarID = "team/shared@example.test"
@@ -342,5 +342,154 @@ struct OwnerBookingTests {
         await #expect(throws: GoogleCreationError.self) { try await service.discard(saved) }
         try await service.submit(saved, retry: true)
         #expect(submissions == 1 && transitions == ["reserve","cancel","reserve","commit","reserve","commit"])
+    }
+
+    @Test func availabilityChecksOtherLinkedIdentitiesAndConfirmedOverlapWritesOnce() async throws {
+        final class BookingMockHTTP: URLProtocol {
+            nonisolated(unsafe) static var handler: ((URLRequest) throws -> (Int, Data))?
+            override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "booking-test.example.invalid" }
+            override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+            override func startLoading() {
+                guard let handler = Self.handler else {
+                    client?.urlProtocol(self, didFailWithError: URLError(.cancelled))
+                    return
+                }
+                do {
+                    let (code, data) = try handler(request)
+                    let resp = HTTPURLResponse(url: request.url!, statusCode: code, httpVersion: nil,
+                                               headerFields: ["Content-Type": "application/json"])!
+                    client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
+                    client?.urlProtocol(self, didLoad: data)
+                    client?.urlProtocolDidFinishLoading(self)
+                } catch { client?.urlProtocol(self, didFailWithError: error) }
+            }
+            override func stopLoading() {}
+        }
+
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("booking-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let suite = "test.halle.booking.\(UUID().uuidString)"
+        let prefs = UserDefaults(suiteName: suite)!
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [BookingMockHTTP.self]
+        let session = URLSession(configuration: config)
+        defer {
+            session.invalidateAndCancel()
+            BookingMockHTTP.handler = nil
+            prefs.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+
+        var vault: String?
+        var reserveBodies: [[String: Any]] = []
+        var conflictOverrideEnabled = false
+        BookingMockHTTP.handler = { req in
+            let path = req.url?.path ?? ""
+            if path.hasSuffix("/auth/email/start") { return (200, Data(#"{"challengeId":"test"}"#.utf8)) }
+            if path.hasSuffix("/auth/email/verify") {
+                return (200, Data(#"{"token":"tok","userId":"u1","expiresAt":4102444800000}"#.utf8))
+            }
+            if path.hasSuffix("/auth/session") {
+                return (200, Data(#"{"userId":"u1","features":{"scheduleConflictOverride":\#(conflictOverrideEnabled)}}"#.utf8))
+            }
+            if path.hasSuffix("/meetings") { return (200, Data(#"{"version":"v1","meetings":[]}"#.utf8)) }
+            if path.contains("/google-booking") {
+                let rawBody: Data? = req.httpBody ?? req.httpBodyStream.map { stream in
+                    stream.open(); defer { stream.close() }
+                    var buf = Data(), chunk = [UInt8](repeating: 0, count: 4096)
+                    while stream.hasBytesAvailable {
+                        let n = stream.read(&chunk, maxLength: chunk.count)
+                        if n <= 0 { break }
+                        buf.append(chunk, count: n)
+                    }
+                    return buf
+                }
+                if let body = rawBody,
+                   let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any] {
+                    reserveBodies.append(obj)
+                }
+                return (200, Data(#"{"state":"reserved"}"#.utf8))
+            }
+            return (404, Data())
+        }
+
+        let model = AccountAgendaModel(
+            preferences: prefs,
+            cacheRoot: { root },
+            loadVault: { vault },
+            saveVault: { vault = $0 },
+            transport: session,
+            openURL: { _ in true },
+            packagedOrigin: nil
+        )
+        model.endpoint = "https://booking-test.example.invalid"
+        model.email = "owner@example.test"
+        await model.run { try await model.startEmail() }
+        model.code = "12345678"
+        await model.run { try await model.finishEmail() }
+        let owner = try #require(model.partition)
+
+        let work = "work@example.test"
+        let personal = "personal@example.test"
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let end = start.addingTimeInterval(1800)
+        var checkedAccounts: [String] = []
+        let accounts = [
+            ConnectedAccount(email: work, colorHex: "#aaa", addedAt: .now, needsReauth: false, ownerPartition: owner),
+            ConnectedAccount(email: personal, colorHex: "#bbb", addedAt: .now, needsReauth: false, ownerPartition: owner),
+        ]
+
+        do {
+            try await model.confirmGoogleAvailability(
+                from: start, to: end, owner: owner, organizer: work,
+                beforeAvailability: {},
+                fetchDirectory: { _ in [work, personal] },
+                fetchConnectedAccounts: { _ in accounts },
+                fetchCalendarList: { email in
+                    [CalendarListEntry(id: email, summary: email, summaryOverride: nil, primary: true,
+                                       accessRole: "owner", backgroundColor: nil, selected: true)]
+                },
+                confirmGoogleFree: { email, _, _, _ in
+                    checkedAccounts.append(email)
+                    if email == personal { throw AccountAgendaError.response(409, "schedule_conflict") }
+                },
+                fetchMacCalendarIDs: { _ in [] },
+                confirmMacAvailable: { _, _, _ in }
+            )
+            Issue.record("Expected schedule_conflict from another linked identity")
+        } catch AccountAgendaError.response(409, "schedule_conflict") {
+            // expected
+        }
+        #expect(Set(checkedAccounts) == [work, personal])
+
+        // Missing another linked identity locally must fail closed before writing.
+        await #expect(throws: GoogleCreationError.self) {
+            try await model.confirmGoogleAvailability(
+                from: start, to: end, owner: owner, organizer: work,
+                beforeAvailability: {},
+                fetchDirectory: { _ in [work, personal] },
+                fetchConnectedAccounts: { _ in [accounts[0]] },
+                fetchCalendarList: { _ in [] },
+                confirmGoogleFree: { _, _, _, _ in },
+                fetchMacCalendarIDs: { _ in [] },
+                confirmMacAvailable: { _, _, _ in }
+            )
+        }
+
+        // Confirming one concrete overlap requires server feature support and sends acceptScheduleConflict=true.
+        var confirmed = GoogleEventRequest(
+            email: work, calendarID: work, title: "Confirmed overlap",
+            start: start, end: end, timeZoneID: "UTC", allDay: false, notes: "", guests: "",
+            ownerPartition: owner, acceptScheduleConflict: true
+        )
+        await #expect(throws: GoogleCreationError.self) {
+            _ = try await model.googleBooking(confirmed, action: "reserve")
+        }
+        conflictOverrideEnabled = true
+        let state = try await model.googleBooking(confirmed, action: "reserve")
+        #expect(state == "reserved")
+        #expect(reserveBodies.last?["acceptScheduleConflict"] as? Bool == true)
+        confirmed.acceptScheduleConflict = nil
+        _ = confirmed
     }
 }

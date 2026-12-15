@@ -86,11 +86,49 @@ extension AccountAgendaModel {
     }
 
     func confirmGoogleAvailability(from start: Date, to end: Date, owner: String, organizer: String? = nil) async throws {
+        try await confirmGoogleAvailability(
+            from: start, to: end, owner: owner, organizer: organizer,
+            beforeAvailability: { try await CalendarProtectionManager.shared.beforeAvailability(owner: owner) },
+            fetchDirectory: { try await self.calendarDirectory(account: $0) },
+            fetchConnectedAccounts: { owner in
+                try await AppDatabase.shared.dbQueue.read { db in
+                    try ConnectedAccount.fetchAll(db).filter { $0.ownerPartition == owner && $0.email != MacCalendarProvider.accountID }
+                }
+            },
+            fetchCalendarList: { email in
+                try await GoogleCalendarAPI(email: email, tokenStore: .shared).calendarList(includeHidden: true)
+            },
+            confirmGoogleFree: { email, ids, from, to in
+                try await GoogleCalendarAPI(email: email, tokenStore: .shared).confirmFree(ids: ids, from: from, to: to)
+            },
+            fetchMacCalendarIDs: { owner in
+                try await AppDatabase.shared.dbQueue.read { db in
+                    try MacCalendarCache.bookingCalendarIDs(in: db, owner: owner)
+                }
+            },
+            confirmMacAvailable: { ids, from, to in
+                try MacCalendarProvider.shared.confirmAvailable(calendarIDs: ids, from: from, to: to)
+            }
+        )
+    }
+
+    func confirmGoogleAvailability(
+        from start: Date,
+        to end: Date,
+        owner: String,
+        organizer: String? = nil,
+        beforeAvailability: () async throws -> Void,
+        fetchDirectory: (AccountConnection) async throws -> Set<String>,
+        fetchConnectedAccounts: (String) async throws -> [ConnectedAccount],
+        fetchCalendarList: (String) async throws -> [CalendarListEntry],
+        confirmGoogleFree: (String, [String], Date, Date) async throws -> Void,
+        fetchMacCalendarIDs: (String) async throws -> [String],
+        confirmMacAvailable: ([String], Date, Date) throws -> Void
+    ) async throws {
         let account = try requireCalendarOwner(owner)
-        let remote = try await calendarDirectory(account: account)
-        let local = try await AppDatabase.shared.dbQueue.read { db in
-            try ConnectedAccount.fetchAll(db).filter { $0.ownerPartition == owner && $0.email != MacCalendarProvider.accountID }
-        }
+        try await beforeAvailability()
+        let remote = try await fetchDirectory(account)
+        let local = try await fetchConnectedAccounts(owner)
         let active = local.filter { remote.contains($0.email.lowercased()) }
         guard remote == Set(active.map { $0.email.lowercased() }), active.allSatisfy({ !$0.needsReauth }),
               organizer.map({ remote.contains($0.lowercased()) }) ?? true else {
@@ -99,27 +137,24 @@ extension AccountAgendaModel {
         var conflict = false
         for grant in active {
             guard self.account == account else { throw AccountAgendaError.session }
-            let google = GoogleCalendarAPI(email: grant.email, tokenStore: .shared)
-            let list = try await google.calendarList(includeHidden: true)
+            let list = try await fetchCalendarList(grant.email)
             guard list.contains(where: { $0.primary == true && $0.id.caseInsensitiveCompare(grant.email) == .orderedSame })
             else { throw GoogleCreationError.permission }
             let ids = Array(Set(list.map(\.id))).sorted()
             for index in stride(from: 0, to: ids.count, by: 50) {
                 guard self.account == account else { throw AccountAgendaError.session }
-                do { try await google.confirmFree(ids: Array(ids[index..<min(index + 50, ids.count)]), from: start, to: end) }
+                do { try await confirmGoogleFree(grant.email, Array(ids[index..<min(index + 50, ids.count)]), start, end) }
                 catch AccountAgendaError.response(409, "schedule_conflict") { conflict = true }
             }
         }
-        guard try await calendarDirectory(account: account) == remote else {
+        guard try await fetchDirectory(account) == remote else {
             throw GoogleCreationError.invalid(PublicUICopy.text("The linked calendar accounts changed. Check the time again.",
                                                                 "Cambiaron las cuentas de calendario vinculadas. Vuelve a comprobar el horario."))
         }
-        let macCalendars = try await AppDatabase.shared.dbQueue.read { db in
-            try MacCalendarCache.bookingCalendarIDs(in: db, owner: owner)
-        }
+        let macCalendars = try await fetchMacCalendarIDs(owner)
         guard self.account == account, !account.expired else { throw AccountAgendaError.session }
         do {
-            try MacCalendarProvider.shared.confirmAvailable(calendarIDs: macCalendars, from: start, to: end)
+            try confirmMacAvailable(macCalendars, start, end)
         } catch AccountAgendaError.response(409, "schedule_conflict") {
             conflict = true
         } catch let error as MacCalendarProvider.CalendarAccessError {
@@ -213,7 +248,7 @@ extension AccountAgendaModel {
         return observed
     }
 
-    func observeGoogleEvents(_ events: [GEvent], email: String, calendarID: String, owner: String?) async {
+    func observeGoogleEvents(_ events: [GEvent], email: String, calendarID: String, owner: String?, window: Range<Date>) async {
         guard let owner, let account = try? requireCalendarOwner(owner) else { return }
         let matches = (cache.meetings + (cache.pendingGoogleBookings ?? []).map(\.occurrence)).filter {
             $0.googleBooking?.account.lowercased() == email.lowercased() && $0.googleBooking?.calendarId == calendarID && !$0.deleted
@@ -222,8 +257,16 @@ extension AccountAgendaModel {
         let indexed = Dictionary(events.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         for meeting in matches {
             guard self.account == account else { return }
-            guard let ref = meeting.googleBooking, let event = indexed[ref.eventId] else { continue }
-            _ = try? await publishObservation(meeting: meeting, account: account, event: event)
+            guard let ref = meeting.googleBooking else { continue }
+            if let event = indexed[ref.eventId] {
+                _ = try? await publishObservation(meeting: meeting, account: account, event: event)
+            } else if ref.status != "cancelled", meeting.revision > 0,
+                      let start = AccountMeeting.date(meeting.startAt), let end = AccountMeeting.date(meeting.endAt),
+                      start < window.upperBound, end > max(Date(), window.lowerBound) {
+                // The list excludes deleted events. A missing row alone cannot release a slot.
+                // Fetch this booking by provider ID and keep the existing version and marker checks.
+                _ = try? await reconcileGoogleBookings([meeting], account: account)
+            }
         }
     }
 

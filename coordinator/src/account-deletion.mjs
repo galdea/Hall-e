@@ -16,7 +16,7 @@ const meetingTables = ["account_transcript_shares", "account_meeting_photos",
   "account_person_project_roles", "account_people", "account_project_cards", "account_organizations",
   "account_meeting_projects", "account_project_state",
   "account_projects", "account_meeting_mutations", "account_meeting_details", "account_google_event_refs", "account_google_bookings", "account_meetings"];
-const identityTables = ["account_display_names", "account_agent_tokens", "account_sessions", "account_identities", "account_emails", "account_calendar_versions", "account_users"];
+const identityTables = ["account_display_names", "mcp_oauth_tokens", "mcp_oauth_codes", "mcp_oauth_grants", "account_agent_tokens", "account_sessions", "account_identities", "account_emails", "account_calendar_versions", "account_users"];
 const blobs = "SELECT blob_id FROM account_recordings WHERE user_id=?";
 const pending = `SELECT challenge_id FROM account_auth_challenges
   WHERE link_session IN (SELECT session_id FROM account_sessions WHERE user_id=?)
@@ -84,6 +84,7 @@ export async function deleteAccount(request, env, userId) {
     sql("UPDATE imba_project_invitations SET invited_by_email=NULL WHERE invited_by_email IN (SELECT email FROM account_emails WHERE user_id=?)", userId),
     sql("UPDATE imba_publications SET published_by='deleted-user' WHERE published_by=?", userId),
     sql("UPDATE imba_sync_tombstones SET deleted_by='deleted-user' WHERE deleted_by=?", userId),
+    sql("DELETE FROM mcp_oauth_requests WHERE user_id=?", userId),
     // Unfinished sign-ins or links of this account, including the address they were sent to.
     sql(`DELETE FROM account_browser_attempts WHERE challenge_id IN (${pending})`, userId, userId),
     sql(`DELETE FROM account_auth_challenges WHERE challenge_id IN (${pending})`, userId, userId),

@@ -129,6 +129,7 @@ open class MainActivity : Activity() {
     private var leaseAcquiring = false
     private var heldLease: SharedRecordingLease? = null
     private var preparationHeld = false
+    private var pendingJoinUrl: String? = null
 
     // io thread only.
     private var accountProjects: OrbitaAccountProjects? = null
@@ -284,7 +285,7 @@ open class MainActivity : Activity() {
             source.action = null
             background({ ReminderScheduler.occurrence(this, request, owner) }) { event ->
                 if (event == null || !foreground || ReminderScheduler.authorized(this, request, sessions) != owner) return@background
-                if (join) openMeetingLink(event.meetingUrl)
+                if (join) openMeetingLink(event.meetingUrl, event.title, event.occurrenceId, event.beginMillis, event.endMillis)
                 else {
                     rangeDate = Instant.ofEpochMilli(event.beginMillis).atZone(ZoneId.systemDefault()).toLocalDate()
                     refreshCalendar()
@@ -356,6 +357,8 @@ open class MainActivity : Activity() {
             "personalTranscription" -> choosePersonalTranscription(p.optString("id").takeIf(String::isNotEmpty))
             "copyTranscript" -> copyPhoneTranscript(p.optString("id").takeIf(String::isNotEmpty))
             "shareMarkdown" -> shareMeetingMarkdown(p.optString("id").takeIf(String::isNotEmpty))
+            "saveMarkdown" -> saveMeetingMarkdown(p.optString("id").takeIf(String::isNotEmpty))
+            "shareLink" -> shareOrCreateLink(p.optString("id").takeIf(String::isNotEmpty))
             "openTranscript" -> openPhoneTranscript(p.getString("id"))
             "quickRecord" -> quickRecord(p.optString("title").trim(), p.optString("accountProject").trim(),
                 p.optString("project").trim())
@@ -1121,6 +1124,85 @@ open class MainActivity : Activity() {
         }
     }
 
+    /** One tap: saves the meeting's full-context `.md` file via Android's document picker. */
+    private fun saveMeetingMarkdown(id: String?) {
+        if (id == null || preview) return
+        val session = sessions.current() ?: return
+        withMeetingTranscript(AccountCalendar(this, session), id) {
+            transcriptActions.download(it.markdown, it.fileName)
+        }
+    }
+
+    /**
+     * Shares an existing public link for an already-synced account transcript, or asks before minting
+     * one (never silently publishing a local-only recording and never duplicating a link created on
+     * another device).
+     */
+    private fun shareOrCreateLink(id: String?) {
+        if (id == null || preview) return
+        val session = sessions.current() ?: return
+        background({
+            check(sessions.current() == session && launchStamp == sessions.activeStamp())
+            val cal = AccountCalendar(this, session)
+            check(cal.features().shareLinks) { "Tu cuenta aún no admite enlaces compartidos." }
+            val remoteMeetingId = resolveTranscriptMeetingId(id)
+            val remoteRow = cal.cached().firstOrNull { !it.optBoolean("deleted") && it.optString("id") == remoteMeetingId }
+            val remoteRecording = remoteRow?.optJSONArray("recordings")?.objects()?.firstOrNull {
+                inlineTranscript(it) != null || hasRemoteTranscript(it)
+            }
+            val recordingId = remoteRecording?.optNullableString("id")
+                ?: error("Esta transcripción todavía no está en tu cuenta.")
+            val title = remoteRow.optString("title").ifBlank { "Reunión" }
+            val plan = cal.shareLinks.resolvePlan(remoteMeetingId, recordingId) { path, method, body, bytes ->
+                if (sessions.current()?.token != session.token || launchStamp != sessions.activeStamp()) {
+                    throw java.io.IOException("Session changed")
+                }
+                AccountTransport.request(session.origin, path, method, session.token, body, bytes)
+            }
+            Triple(Triple(remoteMeetingId, recordingId, title), cal, plan)
+        }) { (target, cal, plan) ->
+            if (isFinishing || isDestroyed || sessions.current() != session || launchStamp != sessions.activeStamp()) return@background
+            val (meetingId, recordingId, title) = target
+            val subject = TranscriptMarkdown.subject(title)
+            fun runShareMutation(work: (AccountCalendar, (String, String, JSONObject?, ByteArray?) -> JSONObject) -> JSONObject) {
+                background({
+                    check(sessions.current() == session && launchStamp == sessions.activeStamp())
+                    work(cal) { path, method, body, bytes ->
+                        if (sessions.current()?.token != session.token || launchStamp != sessions.activeStamp()) {
+                            throw java.io.IOException("Session changed")
+                        }
+                        AccountTransport.request(session.origin, path, method, session.token, body, bytes)
+                    }
+                }) { stored ->
+                    if (!isFinishing && !isDestroyed && sessions.current() == session && launchStamp == sessions.activeStamp()) {
+                        transcriptActions.shareLink(stored.getString("url"), subject)
+                    }
+                }
+            }
+            when (plan) {
+                is ShareLinkPlan.Reuse -> transcriptActions.shareLink(plan.url, subject)
+                is ShareLinkPlan.ReplaceRemote -> AlertDialog.Builder(this)
+                    .setTitle("Ya existe un enlace activo")
+                    .setMessage("Esta transcripción ya tiene un enlace público creado en otro dispositivo. Por seguridad no se puede volver a mostrar. ¿Quieres desactivarlo y crear uno nuevo?")
+                    .setNegativeButton("Cancelar", null)
+                    .setPositiveButton("Desactivar y crear nuevo") { _, _ ->
+                        runShareMutation { c, req ->
+                            c.shareLinks.replaceRemoteAndCreate(meetingId, recordingId, ZoneId.systemDefault().id, plan.activeShareIds, request = req)
+                        }
+                    }.show()
+                is ShareLinkPlan.CreateNew -> AlertDialog.Builder(this)
+                    .setTitle("¿Crear un enlace público?")
+                    .setMessage("Cualquiera con el enlace podrá leer esta transcripción sin iniciar sesión. Caduca en ${AccountShareLinks.DEFAULT_DAYS} días y puedes desactivarlo cuando quieras, pero un enlace ya enviado no se puede recuperar.")
+                    .setNegativeButton("Cancelar", null)
+                    .setPositiveButton("Crear y compartir") { _, _ ->
+                        runShareMutation { c, req ->
+                            c.shareLinks.create(meetingId, recordingId, ZoneId.systemDefault().id, request = req)
+                        }
+                    }.show()
+            }
+        }
+    }
+
     /**
      * One tap on the meeting itself: this meeting's transcript, as Markdown, on
      * the clipboard.
@@ -1372,7 +1454,7 @@ open class MainActivity : Activity() {
             }.getOrElse { SharedSessionClient.finishRecordingPreparation(); throw it }
         }, onError = {
             leaseAcquiring = false
-            if (pendingStartId == id) { pendingStartId = null; publish(true) }
+            if (pendingStartId == id) { pendingStartId = null; pendingJoinUrl = null; publish(true) }
         }) { lease ->
             leaseAcquiring = false
             if (lease != null) { preparationHeld = true; heldLease = lease }
@@ -1394,6 +1476,7 @@ open class MainActivity : Activity() {
                 serviceRequested = false
                 releaseStartup(cancelled = true)
                 pendingStartId = null
+                pendingJoinUrl = null
                 showError("No se pudo iniciar el micrófono. La reunión está guardada.")
                 publish(true)
             }
@@ -1414,7 +1497,9 @@ open class MainActivity : Activity() {
     private fun checkStartup(id: String, status: MobileMeetingStatus?) {
         if (pendingStartId != id || leaseAcquiring) return
         if (status == MobileMeetingStatus.RECORDING || status == MobileMeetingStatus.PAUSED) {
-            pendingStartId = null; serviceRequested = false; releaseStartup(cancelled = false); return
+            pendingStartId = null; serviceRequested = false; releaseStartup(cancelled = false)
+            pendingJoinUrl?.let { link -> pendingJoinUrl = null; launchMeetingLink(link) }
+            return
         }
         if (!serviceRequested) return
         if (status == MobileMeetingStatus.FAILED || status == MobileMeetingStatus.INTERRUPTED ||
@@ -1423,6 +1508,7 @@ open class MainActivity : Activity() {
             MeetingRecordingService.requestStop(this, id, "startup-timeout")
             pendingStartId = null; serviceRequested = false
             showError("Android no confirmó el inicio del micrófono. La captura se detuvo de forma segura.")
+            pendingJoinUrl = null
         }
     }
 
@@ -1702,7 +1788,7 @@ open class MainActivity : Activity() {
             .put("phoneTranscription", transcribesOnThisPhone(cal, features, usedPhone))
             .put("transcriptionUnknown", transcriptionUnknown(cal, features, usedPhone))
             .put("recordProjects", projectsSnapshot)
-            .put("hallEAccount", account.json()).put("meetings", array).put("projects", JSONArray((store.projects() + all.mapNotNull { it.projectName }).distinct().sorted()))
+            .put("hallEAccount", account.json().put("shareLinks", features.shareLinks)).put("meetings", array).put("projects", JSONArray((store.projects() + all.mapNotNull { it.projectName }).distinct().sorted()))
             .put("active", active?.let(::meetingJSON) ?: JSONObject.NULL).put("preparing", preparing).put("paired", linked)
             .put("remoteAgendaState", direct?.state ?: "loading").put("accountAgendaState", cloudAgenda.accountStatus)
             .put("staging", BuildConfig.STAGING)
@@ -1814,6 +1900,7 @@ open class MainActivity : Activity() {
         val date = rangeDate
         if (providers) cloudAgenda.refresh(date, pullAccount)
         io.execute {
+            refreshLocalCalendarProtection()
             val linked = runCatching { SharedSessionClient(this).paired() }.getOrDefault(false)
             // Returning from Android's settings page grants the permission without another request.
             if (calendar.hasPermission() && store.calendarPermissionBlocked) store.calendarPermissionBlocked = false
@@ -1829,6 +1916,29 @@ open class MainActivity : Activity() {
                     publish(true)
                 }
             }
+        }
+    }
+
+    /** Keep the Android-only fallback subordinate to server protection, then reconcile on every
+     *  foreground agenda refresh and CalendarContract change notification. */
+    private fun refreshLocalCalendarProtection() {
+        val session = sessions.current() ?: return
+        val bridge = LocalCalendarProtection(applicationContext, session.scope)
+        if (!bridge.enabled) return
+        try {
+            val state = AccountTransport.request(session.origin, "/calendar-sync", "GET", session.token)
+            val mode = state.optString("mode", "")
+            if (mode !in setOf("off", "notify", "decline", "remove")) return
+            bridge.cloudActive = mode != "off"
+            if (bridge.cloudActive) bridge.disableAndRemoveOwned() else bridge.synchronize()
+        } catch (error: AccountHttpError) {
+            if (error.status == 404) {
+                bridge.cloudActive = false
+                bridge.synchronize()
+            }
+            // Other server errors fail closed: leave existing blocks intact and retry on next refresh.
+        } catch (_: Exception) {
+            // Offline: don't make local changes based on a possibly stale cloud-protection setting.
         }
     }
 
@@ -1850,8 +1960,8 @@ open class MainActivity : Activity() {
         }) { row ->
             if (!foreground || sessions.activeStamp() != stamp || login.state().identity?.scope != identity.scope) return@background
             if (join) {
-                if (row.googleKey == null) openMeetingLink(row.link)
-                else cloudAgenda.joinGoogle(row.googleKey, identity) { link -> if (foreground) openMeetingLink(link) }
+                if (row.googleKey == null) openMeetingLink(row.link, row.row.optString("title", "Reunión"), row.id)
+                else cloudAgenda.joinGoogle(row.googleKey, identity) { link -> if (foreground) openMeetingLink(link, row.row.optString("title", "Reunión"), row.id) }
             } else startActivity(Intent(this, AccountCalendarActivity::class.java)
                 .putExtra(AccountCalendarActivity.EXTRA_ACCOUNT_MEETING_ID, row.id)
                 .putExtra(AccountCalendarActivity.EXTRA_PROJECT_SCOPE, identity.scope)
@@ -1859,11 +1969,40 @@ open class MainActivity : Activity() {
         }
     }
 
-    private fun openMeetingLink(candidate: String?) {
-        val link = safeMeetingUrl(candidate)
-        if (link == null) { showError("No hay un enlace disponible. Actualiza la agenda y vuelve a intentarlo."); return }
+    private fun launchMeetingLink(link: String) {
         runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link))) }
             .onFailure { showError("No hay una aplicación para abrir este enlace.") }
+    }
+
+    /** Start capture from the visible agenda before handing control to the meeting application. */
+    private fun openMeetingLink(candidate: String?, title: String = "Reunión", source: String? = null,
+                                start: Long? = null, end: Long? = null) {
+        val link = safeMeetingUrl(candidate)
+        if (link == null) { showError("No hay un enlace disponible. Actualiza la agenda y vuelve a intentarlo."); return }
+        if (preview || !foreground) return
+        if (creatingRecordingDraft || pendingStartId != null) {
+            showError("Espera a que termine de prepararse la grabación.")
+            return
+        }
+        creatingRecordingDraft = true
+        background({
+            if (meetings.activeRecording() != null || SharedSessionClient.recordingPreparationActive()) null
+            else meetings.createDraft(title.ifBlank { "Reunión" }, sourceEventKey = source,
+                scheduledStartAtMs = start, scheduledEndAtMs = end)
+        }, onError = {
+            creatingRecordingDraft = false
+            showError("No se pudo preparar la grabación. Abre el enlace de nuevo para intentar otra vez.")
+        }) { draft ->
+            creatingRecordingDraft = false
+            if (!foreground) return@background
+            if (draft == null) {
+                message("Ya hay una grabación activa. Revísala antes de iniciar otra.")
+                launchMeetingLink(link)
+            } else {
+                pendingJoinUrl = link
+                requestCapture(draft.id)
+            }
+        }
     }
 
     private fun joinMeeting(id: String) {
@@ -1875,7 +2014,7 @@ open class MainActivity : Activity() {
             else -> {
                 val event = eventFor(id) ?: error("Actualiza el calendario y vuelve a intentarlo.")
                 val link = event.meetingUrl ?: error("Esta reunión no tiene enlace.")
-                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)))
+                openMeetingLink(link, event.title, event.occurrenceId, event.beginMillis, event.endMillis)
             }
         }
     }
@@ -2069,6 +2208,7 @@ open class MainActivity : Activity() {
             if (microphoneGranted() && id != null) startCapture(id)
             else {
                 pendingStartId = null
+                pendingJoinUrl = null
                 showError("No se concedió acceso al micrófono. La reunión quedó guardada sin grabar.")
                 // An empty result means the request was cancelled, not denied.
                 if (grantResults.isNotEmpty() && Manifest.permission.RECORD_AUDIO in permissions && microphoneNeedsSettings(micAskedBefore))

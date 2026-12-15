@@ -3,6 +3,7 @@ import { sanitizeUntrustedEmailText, shouldIngestEmailThread } from "./account-c
 import { resolveAuthorizedProjectCorpus } from "./imba-authz.mjs";
 import { createContextItem } from "./imba-context-items.mjs";
 import { revokeSourceBinding, upsertSourceBinding } from "./imba-memberships.mjs";
+import { applyVersionedMutation, recordTombstone } from "./imba-sync.mjs";
 
 export const ADAPTER_CAPABILITIES = {
   github: { read: true, write: false, background: true, backfill: true, deviceLocal: false },
@@ -19,6 +20,140 @@ function pullState(binding) {
   if (binding.state === "revoked" || binding.revoked_at != null) return { ok: false, status: 403, error: "binding_revoked" };
   if (!["ready", "offline", "partial_coverage"].includes(binding.state)) return { ok: false, status: 403, error: "source_authorization_required" };
   return null;
+}
+
+function serializeBindingStatus(row) {
+  return {
+    ok: true,
+    id: row.id,
+    adapter: row.adapter,
+    projectId: row.project_id,
+    externalResourceId: row.external_resource_id,
+    scope: row.scope,
+    state: row.state,
+    cursor: row.cursor,
+    lastSyncAt: row.last_sync_at,
+    hasCredentialRef: Boolean(row.credential_ref),
+    coverage: JSON.parse(row.coverage_json || "{}"),
+    revision: Number(row.revision ?? 1),
+    revokedAt: row.revoked_at ?? null,
+  };
+}
+
+export async function listSourceBindings(db, actorUserId, { projectId = null, adapter = null } = {}) {
+  const { results } = await db.prepare(`
+    SELECT * FROM imba_source_bindings
+    WHERE user_id=? AND (? IS NULL OR project_id=?) AND (? IS NULL OR adapter=?)
+    ORDER BY id ASC
+  `).bind(actorUserId, projectId, projectId, adapter, adapter).all();
+  return {
+    ok: true,
+    bindings: results.map(row => {
+      const { ok: _ok, ...rest } = serializeBindingStatus(row);
+      return rest;
+    }),
+  };
+}
+
+export async function listProjectEvidence(db, actorUserId, {
+  ownerUserId = null,
+  projectId,
+  bindingId = null,
+}) {
+  const authz = await resolveAuthorizedProjectCorpus(db, actorUserId, {
+    ownerUserId,
+    projectId,
+    capability: "read",
+  });
+  if (!authz.allowed) return { ok: false, status: authz.status, error: authz.reason };
+
+  const isOwner = actorUserId === authz.ownerUserId;
+  const { results } = await db.prepare(`
+    SELECT e.id, e.user_id, e.binding_id, e.project_id, e.external_id, e.content_rev,
+      e.source_ref, e.title, e.excerpt, e.observed_at, e.visibility, e.untrusted_evidence
+    FROM imba_source_evidence e
+    JOIN imba_source_bindings b ON b.user_id = e.user_id AND b.id = e.binding_id
+    WHERE e.user_id=? AND e.project_id=? AND e.revoked_at IS NULL AND b.revoked_at IS NULL
+      AND (? IS NULL OR e.binding_id=?)
+      AND (? = 1 OR e.visibility = 'project_shared')
+      AND NOT EXISTS (
+        SELECT 1 FROM imba_sync_tombstones t
+        WHERE t.user_id=e.user_id AND t.scope_id=e.project_id AND t.entity_type='evidence' AND t.entity_id=e.id
+      )
+    ORDER BY e.observed_at DESC, e.id ASC
+  `).bind(authz.ownerUserId, projectId, bindingId, bindingId, isOwner ? 1 : 0).all();
+
+  const visible = authz.filterRecords(results, { timestampField: "observed_at" });
+  return {
+    ok: true,
+    projectId: authz.project.id,
+    ownerUserId: authz.ownerUserId,
+    evidence: visible.map(row => ({
+      id: row.id,
+      bindingId: row.binding_id,
+      projectId: row.project_id,
+      externalId: row.external_id,
+      contentRev: row.content_rev,
+      sourceRef: row.source_ref,
+      title: row.title,
+      excerpt: row.excerpt,
+      observedAt: row.observed_at,
+      visibility: row.visibility,
+      untrustedEvidence: Boolean(row.untrusted_evidence),
+    })),
+  };
+}
+
+export async function revokeEvidenceItem(db, actorUserId, {
+  ownerUserId = null,
+  projectId,
+  evidenceId,
+  nowIso = new Date().toISOString(),
+}) {
+  const authz = await resolveAuthorizedProjectCorpus(db, actorUserId, {
+    ownerUserId,
+    projectId,
+    capability: "write",
+  });
+  if (!authz.allowed) return { ok: false, status: authz.status, error: authz.reason };
+
+  const row = await db.prepare(
+    "SELECT id, user_id, binding_id, project_id, revoked_at FROM imba_source_evidence WHERE user_id=? AND project_id=? AND id=?"
+  ).bind(authz.ownerUserId, projectId, evidenceId).first();
+  if (!row) return { ok: false, status: 404, error: "source_evidence_not_found" };
+  if (actorUserId !== authz.ownerUserId && !authz.isAdmin) {
+    return { ok: false, status: 403, error: "insufficient_role" };
+  }
+
+  await db.prepare(
+    "UPDATE imba_source_evidence SET revoked_at=COALESCE(revoked_at, ?) WHERE user_id=? AND project_id=? AND id=?"
+  ).bind(nowIso, authz.ownerUserId, projectId, evidenceId).run();
+
+  const maxRevRow = await db.prepare(
+    "SELECT COALESCE(MAX(revision), 0) AS max_rev FROM imba_sync_outbox WHERE user_id=? AND scope_id=?"
+  ).bind(authz.ownerUserId, projectId).first();
+  const nextRevision = Number(maxRevRow?.max_rev ?? 0) + 1;
+
+  await recordTombstone(db, authz.ownerUserId, {
+    scopeId: projectId,
+    entityType: "evidence",
+    entityId: evidenceId,
+    deletedBy: actorUserId,
+    actorUserId,
+    revision: nextRevision,
+    nowIso,
+  });
+
+  await applyVersionedMutation(db, authz.ownerUserId, {
+    scopeId: projectId,
+    idempotencyKey: `evidence_revoked:${projectId}:${evidenceId}`,
+    eventType: "evidence_revoked",
+    payload: { projectId, evidenceId, bindingId: row.binding_id, purgeCaches: true },
+    actorUserId,
+    nowIso,
+  });
+
+  return { ok: true, id: evidenceId, projectId, revoked: true, revokedAt: row.revoked_at ?? nowIso };
 }
 
 export function createAdapterRegistry({ githubTransport = null, mailTransport = null } = {}) {
@@ -310,6 +445,52 @@ export function createSelectiveMailAdapter({ transport = null } = {}) {
   return {
     adapter: "selective_mail",
 
+    discover(candidates = [], { env = {}, isFixture = false } = {}) {
+      if (!isFixture && env?.IMBA_LIVE_MAIL_OAUTH_ENABLED !== "on") {
+        return {
+          ok: false,
+          status: "consent_required",
+          error: "live_mail_oauth_tenant_consent_gate_closed",
+          candidates: [],
+        };
+      }
+      const list = Array.isArray(candidates) ? candidates : [];
+      return {
+        ok: true,
+        candidates: list.map(th => {
+          const provider = ["gmail", "outlook"].includes(th?.provider) ? th.provider : "gmail";
+          const gate = shouldIngestEmailThread({
+            subject: th?.subject ?? "",
+            fromEmail: th?.from ?? th?.fromEmail ?? "",
+            participantEmails: Array.isArray(th?.participantEmails) ? th.participantEmails : [],
+            labels: Array.isArray(th?.labels) ? th.labels : ["selected-project"],
+            allowedLabels: Array.isArray(th?.allowedLabels) ? th.allowedLabels : ["selected-project"],
+            projects: Array.isArray(th?.projects) ? th.projects : [],
+            people: Array.isArray(th?.people) ? th.people : [],
+            recentMeetingSubjects: Array.isArray(th?.recentMeetingSubjects) ? th.recentMeetingSubjects : [],
+          });
+          return {
+            adapter: `${provider}_selective`,
+            provider,
+            accountEmail: th?.accountEmail ? String(th.accountEmail).trim().toLowerCase() : null,
+            threadId: String(th?.threadId ?? ""),
+            subject: sanitizeUntrustedEmailText(th?.subject ?? "", 200),
+            eligible: Boolean(gate.allow),
+            reason: gate.reason ?? (gate.allow ? "eligible" : "filtered"),
+            capabilities: ADAPTER_CAPABILITIES[`${provider}_selective`],
+          };
+        }),
+      };
+    },
+
+    async status(db, ownerUserId, bindingId) {
+      const row = await db.prepare("SELECT * FROM imba_source_bindings WHERE id=?").bind(bindingId).first();
+      if (!row || row.user_id !== ownerUserId || !["gmail_selective", "outlook_selective"].includes(row.adapter)) {
+        return { ok: false, status: 404, error: "binding_not_found" };
+      }
+      return serializeBindingStatus(row);
+    },
+
     async authorize(db, ownerUserId, { provider = "gmail", projectId, accountEmail, selectedThreadIds = [], credentialRef = null, env = {}, isFixture = false }) {
       if (!["gmail", "outlook"].includes(provider)) throw new Error("unsupported_mail_provider");
       if (!isFixture && env?.IMBA_LIVE_MAIL_OAUTH_ENABLED !== "on") {
@@ -340,7 +521,9 @@ export function createSelectiveMailAdapter({ transport = null } = {}) {
 
     async pull(db, ownerUserId, { bindingId, env = {}, isFixture = false, nowIso = new Date().toISOString() }) {
       const binding = await db.prepare("SELECT * FROM imba_source_bindings WHERE user_id=? AND id=?").bind(ownerUserId, bindingId).first();
-      if (!binding || !["gmail_selective", "outlook_selective"].includes(binding.adapter)) return { ok: false, error: "binding_not_found" };
+      if (!binding || !["gmail_selective", "outlook_selective"].includes(binding.adapter)) {
+        return { ok: false, status: 404, error: "binding_not_found" };
+      }
       const unavailable = pullState(binding);
       if (unavailable) return unavailable;
       if (!isFixture && env?.IMBA_LIVE_MAIL_OAUTH_ENABLED !== "on") {
@@ -440,6 +623,10 @@ export function createSelectiveMailAdapter({ transport = null } = {}) {
     },
 
     async revoke(db, ownerUserId, bindingId) {
+      const binding = await db.prepare("SELECT user_id, adapter FROM imba_source_bindings WHERE id=?").bind(bindingId).first();
+      if (!binding || binding.user_id !== ownerUserId || !["gmail_selective", "outlook_selective"].includes(binding.adapter)) {
+        return { ok: false, status: 404, error: "binding_not_found" };
+      }
       return revokeSourceBinding(db, ownerUserId, bindingId);
     },
   };

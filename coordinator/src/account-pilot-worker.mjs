@@ -1,3 +1,5 @@
+import { calendarAccess } from './calendar-manage.mjs';
+import { calendarMaintenance, enabled as calendarEnabled } from './calendar-sync.mjs';
 import { agentTokenFor, authenticate, normalizedEmail, purgeAuthLimits } from './account-auth.mjs';
 import { purgeArchiveUploads } from './account-archive-upload.mjs';
 import { purgeInvitations } from './account-invitations.mjs';
@@ -21,6 +23,35 @@ function roster(value) {
 // Separate from both production and the single-owner library: only explicit bindings cross this
 // boundary. No R2, transcription, or paid mail provider keys are forwarded. Existing
 // owner-only text features are selected after authenticating the requesting principal.
+async function pilotRoster(env,base,owner) {
+  const active = new Set([owner]);
+  const ownerRow = await env.ACCOUNT_DB.prepare('SELECT user_id FROM account_emails WHERE email=?').bind(owner).first();
+  if (ownerRow) {
+    const now = Date.now();
+    const {results} = await env.ACCOUNT_DB.prepare(`SELECT lower(i.target_email) AS email, 0 AS active FROM imba_project_invitations i
+      JOIN imba_shared_projects p ON p.project_id=i.project_id AND p.owner_user_id=i.user_id
+      WHERE i.user_id=? AND i.issued_by_user_id=? AND i.consumed_at IS NULL AND i.revoked_at IS NULL AND i.expires_at>?
+      UNION SELECT lower(m.member_email) AS email, 1 AS active FROM imba_project_memberships m
+      JOIN imba_shared_projects p ON p.project_id=m.project_id AND p.owner_user_id=m.user_id
+      JOIN imba_project_invitations i ON i.id=m.grant_id AND i.project_id=m.project_id AND i.user_id=m.user_id
+        AND i.issued_by_user_id=m.user_id AND i.consumed_by_user_id=m.member_user_id
+        AND lower(i.target_email)=lower(m.member_email) AND i.consumed_at IS NOT NULL AND i.revoked_at IS NULL
+      WHERE m.user_id=? AND m.status='active' AND m.revoked_at IS NULL`).bind(ownerRow.user_id,ownerRow.user_id,now,ownerRow.user_id).all();
+    const eligible = new Set([owner]);
+    for (const row of results) {
+      try { const email = normalizedEmail(row.email); if (!email.endsWith('.invalid')) { eligible.add(email); if(row.active) active.add(email); } } catch {}
+    }
+    if (eligible.size > 20) return null;
+    base.ACCOUNT_ALLOWED_EMAILS = [...eligible].join(',');
+    base.ACCOUNT_PILOT_OWNER_USER_ID = ownerRow.user_id;
+    base.ACCOUNT_PILOT_OWNER_EMAIL = owner;
+  }
+  const emails = env.CALENDAR_TRIAL_EVENTS===undefined ? [...active] : [owner];
+  return {...env,ACCOUNT_ALLOWED_EMAILS:emails.join(','),
+    calendarEligible:id=>env.ACCOUNT_DB.prepare('SELECT 1 FROM account_emails WHERE user_id=? AND email IN (SELECT value FROM json_each(?))')
+      .bind(id,JSON.stringify(emails)).first()};
+}
+
 export default {
   async fetch(request, env, ctx) {
     const addresses = roster(env.ACCOUNT_ALLOWED_EMAILS);
@@ -44,28 +75,12 @@ export default {
       ACCOUNT_ARCHIVE_BYTES_PER_OWNER: env.ACCOUNT_ARCHIVE_BYTES_PER_OWNER,
     };
     try {
+      const route = new URL(request.url).pathname;
       await ensureImbaSchema(env.ACCOUNT_DB);
-      const ownerRow = await env.ACCOUNT_DB.prepare('SELECT user_id FROM account_emails WHERE email=?').bind(owner).first();
-      if (ownerRow) {
-        const now = Date.now();
-        const {results} = await env.ACCOUNT_DB.prepare(`SELECT lower(i.target_email) AS email FROM imba_project_invitations i
-          JOIN imba_shared_projects p ON p.project_id=i.project_id AND p.owner_user_id=i.user_id
-          WHERE i.user_id=? AND i.issued_by_user_id=? AND i.consumed_at IS NULL AND i.revoked_at IS NULL AND i.expires_at>?
-          UNION SELECT lower(m.member_email) AS email FROM imba_project_memberships m
-          JOIN imba_shared_projects p ON p.project_id=m.project_id AND p.owner_user_id=m.user_id
-          JOIN imba_project_invitations i ON i.id=m.grant_id AND i.project_id=m.project_id AND i.user_id=m.user_id
-            AND i.issued_by_user_id=m.user_id AND i.consumed_by_user_id=m.member_user_id
-            AND lower(i.target_email)=lower(m.member_email) AND i.consumed_at IS NOT NULL AND i.revoked_at IS NULL
-          WHERE m.user_id=? AND m.status='active' AND m.revoked_at IS NULL`).bind(ownerRow.user_id,ownerRow.user_id,now,ownerRow.user_id).all();
-        const eligible = new Set([owner]);
-        for (const row of results) {
-          try { const email = normalizedEmail(row.email); if (!email.endsWith('.invalid')) eligible.add(email); } catch {}
-        }
-        if (eligible.size > 20) return Response.json({error:'pilot_seat_limit'}, {status:503,headers:{'Cache-Control':'no-store'}});
-        base.ACCOUNT_ALLOWED_EMAILS = [...eligible].join(',');
-        base.ACCOUNT_PILOT_OWNER_USER_ID = ownerRow.user_id;
-        base.ACCOUNT_PILOT_OWNER_EMAIL = owner;
-      }
+      const calendars = await pilotRoster(env,base,owner);
+      if (!calendars) return Response.json({error:'pilot_seat_limit'}, {status:503,headers:{'Cache-Control':'no-store'}});
+      if (route.startsWith('/calendar-sync/') || route === '/account/v1/calendar-sync' || route.startsWith('/account/v1/calendar-sync/'))
+        return await calendarAccess(request,calendars,ctx);
       const path = new URL(request.url).pathname;
       const principal = path === '/mcp' ? await agentTokenFor(request, base) : await authenticate(request, base);
       const isOwner = principal && await env.ACCOUNT_DB.prepare(
@@ -90,6 +105,14 @@ export default {
     }
   },
   async scheduled(_event, env) {
+    let owner;
+    try { owner = normalizedEmail(env.ACCOUNT_PILOT_OWNER); } catch {}
+    if (calendarEnabled(env) && owner && roster(env.ACCOUNT_ALLOWED_EMAILS)===owner) {
+      await ensureImbaSchema(env.ACCOUNT_DB);
+      const calendars = await pilotRoster(env,{},owner);
+      if (calendars) await calendarMaintenance(calendars);
+    }
+    if (_event?.cron === '*/5 * * * *') return;
     await purgeArchiveUploads(env.ACCOUNT_DB);
     await purgeAuthLimits(env.ACCOUNT_DB);
     await purgeInvitations(env.ACCOUNT_DB, Date.now(), { preserveActiveGrants: true });

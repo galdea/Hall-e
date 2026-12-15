@@ -10,7 +10,7 @@ public sealed record AccountProject(string Id, string? Name, int Revision, bool 
 { public override string ToString() => Name ?? "Unnamed project"; }
 public sealed record AccountRecording(string Id, string? Transcript, bool TranscriptAvailable, bool TranscriptStoredSeparately)
 { public override string ToString() => "Transcript " + Id; }
-public sealed record AccountMeeting(string Id, string Title, string StartAt, string EndAt, int Revision, bool Deleted, AccountProject? Project, AccountRecording[]? Recordings, string? Kind)
+public sealed record AccountMeeting(string Id, string Title, string StartAt, string EndAt, int Revision, bool Deleted, AccountProject? Project, AccountRecording[]? Recordings, string? Kind, string? MeetingUrl = null)
 { public override string ToString() => Title + (Project?.Name is { } name ? " · " + name : ""); }
 public sealed record AccountProjects(AccountProject[] Projects);
 public sealed record AccountMeetings(AccountMeeting[] Meetings);
@@ -29,8 +29,33 @@ public sealed record SharedMeetings(SharedMeeting[] Meetings);
 public sealed record SharedMeetingDetail(SharedMeeting Meeting);
 public sealed record SignInMethods(bool Google, bool Email);
 public sealed record AccountSessionInfo(string UserId, double ExpiresAt);
-public sealed class AccountHttpException(int status) : Exception($"Account request failed ({status}). Try again.") { public int Status { get; } = status; }
+public sealed class AccountHttpException : Exception
+{
+    public int Status { get; }
+    public string? ErrorCode { get; }
+
+    public AccountHttpException(int status) : this(status, null) { }
+
+    public AccountHttpException(int status, string? errorCode)
+        : base(Describe(status, errorCode))
+    {
+        Status = status;
+        ErrorCode = errorCode;
+    }
+
+    private static string Describe(int status, string? errorCode) => (status, errorCode) switch
+    {
+        (202, _) => "Finish signing in in your browser, then enter the 8-digit code.",
+        (401, "invalid_confirmation" or "invalid_proof") => "The 8-digit code was incorrect or expired. Check the code and try again.",
+        (403, "tester_required") => "This account is not enabled for the pilot.",
+        (403, _) => "Sign-in was denied.",
+        (409 or 410, _) => "This sign-in attempt expired or had too many failed attempts. Start sign-in again.",
+        (429, _) => "Too many requests. Wait a few minutes and try again.",
+        _ => $"Account request failed ({status}). Try again."
+    };
+}
 public sealed record BrowserStart(string Url, string PollToken);
+public sealed record CalendarSyncManageResponse(string Url);
 
 /// <summary>Account calls never follow redirects or send credentials to a different origin.</summary>
 public sealed class AccountClient : IDisposable
@@ -45,17 +70,50 @@ public sealed class AccountClient : IDisposable
             uri.AbsolutePath.TrimEnd('/') is not ("" or "/account/v1"))
             throw new InvalidOperationException("Account service is not configured for this build.");
         endpoint = new Uri(uri.GetLeftPart(UriPartial.Authority) + "/account/v1/");
-        http = new HttpClient(handler ?? new HttpClientHandler { AllowAutoRedirect = false });
+        http = new HttpClient(handler ?? new HttpClientHandler { AllowAutoRedirect = false })
+        {
+            Timeout = TimeSpan.FromSeconds(25)
+        };
     }
     public void Dispose() => http.Dispose();
+    public static bool TryValidateSignInCode(string? code, out string normalized)
+    {
+        normalized = (code ?? string.Empty).Trim();
+        return normalized.Length == 8 && normalized.All(c => c is >= '0' and <= '9');
+    }
+    public static string ValidateSignInCode(string? code) =>
+        TryValidateSignInCode(code, out var normalized)
+            ? normalized
+            : throw new InvalidOperationException("Enter the 8-digit numeric code.");
     private async Task<HttpResponseMessage> Send(string method, string path, string? token = null, object? body = null)
     {
         using var req = new HttpRequestMessage(new HttpMethod(method), new Uri(endpoint, path));
         if (token != null) req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         if (body != null) req.Content = JsonContent.Create(body, options: Json);
         var response = await http.SendAsync(req);
-        if (!response.IsSuccessStatusCode) { var status = response.StatusCode; response.Dispose(); throw new AccountHttpException((int)status); }
+        if (!response.IsSuccessStatusCode || response.StatusCode == HttpStatusCode.Accepted)
+        {
+            var status = (int)response.StatusCode;
+            var errorCode = await TryReadErrorCodeAsync(response);
+            response.Dispose();
+            throw new AccountHttpException(status, errorCode);
+        }
         return response;
+    }
+    private static async Task<string?> TryReadErrorCodeAsync(HttpResponseMessage response)
+    {
+        try
+        {
+            var text = await response.Content.ReadAsStringAsync();
+            if (string.IsNullOrWhiteSpace(text) || text.Length > 4096) return null;
+            using var doc = JsonDocument.Parse(text);
+            if (doc.RootElement.ValueKind == JsonValueKind.Object
+                && doc.RootElement.TryGetProperty("error", out var err)
+                && err.ValueKind == JsonValueKind.String)
+                return err.GetString();
+        }
+        catch { }
+        return null;
     }
     private async Task<T> Read<T>(string method, string path, string? token = null, object? body = null)
     {
@@ -76,6 +134,22 @@ public sealed class AccountClient : IDisposable
     public Task<SharedMeetingDetail> SharedMeetingFor(string token, Membership project, SharedMeeting meeting) => Read<SharedMeetingDetail>("GET", SharedPath(project) + "/" + Id(meeting.MeetingId) + "?ownerUserId=" + Uri.EscapeDataString(project.OwnerUserId), token);
     public Task<SignInMethods> Methods() => Read<SignInMethods>("GET", "auth/methods");
     public Task<AccountSessionInfo> Session(string token) => Read<AccountSessionInfo>("GET", "auth/session", token);
+    public Task<JsonElement> CalendarSyncStatus(string token) => Read<JsonElement>("GET", "calendar-sync", token);
+    public async Task<string> CalendarSyncManageUrl(string token)
+    {
+        var result = await Read<CalendarSyncManageResponse>("POST", "calendar-sync/manage", token, new { });
+        if (!Uri.TryCreate(result.Url, UriKind.Absolute, out var url)
+            || url.Scheme != Uri.UriSchemeHttps
+            || !string.IsNullOrEmpty(url.UserInfo)
+            || !string.IsNullOrEmpty(url.Query)
+            || url.AbsolutePath != "/calendar-sync/manage"
+            || url.Fragment.Length != 65
+            || url.Fragment[0] != '#'
+            || !url.Fragment.Skip(1).All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f')
+            || !string.Equals(url.GetLeftPart(UriPartial.Authority), endpoint.GetLeftPart(UriPartial.Authority), StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("The account service returned an unexpected calendar settings address.");
+        return url.AbsoluteUri;
+    }
     public async Task<BrowserStart> StartBrowser()
     {
         var result = await Read<BrowserStart>("POST", "auth/browser/start", body: new { provider = "google", link = false });
@@ -83,9 +157,22 @@ public sealed class AccountClient : IDisposable
             throw new InvalidDataException("The sign-in service returned an unexpected browser address.");
         return result;
     }
-    public Task<AccountCredentials> FinishBrowser(string pollToken, string confirmationCode) => Read<AccountCredentials>("POST", "auth/browser/finish", body: new { pollToken, confirmationCode });
-    public Task<AccountChallenge> Start(string email) => Read<AccountChallenge>("POST", "auth/email/start", body: new { email, link = false });
-    public Task<AccountCredentials> Verify(string challengeId, string code) => Read<AccountCredentials>("POST", "auth/email/verify", body: new { challengeId, code });
+    public Task<AccountCredentials> FinishBrowser(string pollToken, string confirmationCode)
+    {
+        if (string.IsNullOrWhiteSpace(pollToken)) throw new InvalidOperationException("Start sign-in first.");
+        return Read<AccountCredentials>("POST", "auth/browser/finish", body: new { pollToken, confirmationCode = ValidateSignInCode(confirmationCode) });
+    }
+    public Task<AccountChallenge> Start(string email)
+    {
+        var trimmed = (email ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(trimmed)) throw new InvalidOperationException("Enter your email address first.");
+        return Read<AccountChallenge>("POST", "auth/email/start", body: new { email = trimmed, link = false });
+    }
+    public Task<AccountCredentials> Verify(string challengeId, string code)
+    {
+        if (string.IsNullOrWhiteSpace(challengeId)) throw new InvalidOperationException("Start sign-in first.");
+        return Read<AccountCredentials>("POST", "auth/email/verify", body: new { challengeId, code = ValidateSignInCode(code) });
+    }
     public async Task Logout(string token) { using var response = await Send("POST", "auth/logout", token, new { }); }
     public Task<AccountProjects> Projects(string token) => Read<AccountProjects>("GET", "projects", token);
     public Task<AccountMeetings> Meetings(string token) => Read<AccountMeetings>("GET", "meetings?transcripts=lazy", token);
@@ -104,8 +191,9 @@ public sealed class AccountClient : IDisposable
     {
         using var response = await Send("PUT", "meetings/" + Id(meeting.Id), token, new { title = meeting.Title, startAt = meeting.StartAt, endAt = meeting.EndAt, kind = meeting.Kind ?? "meeting", project = project == null ? null : new { id = Id(project.Id), name = project.Name }, baseRevision = meeting.Revision, mutationId = Guid.NewGuid().ToString() });
     }
-    public async Task Publish(string token, string meetingId, string importId, string transcript)
+    public async Task Publish(string token, string meetingId, string importId, string transcript, bool confirmed = true)
     {
+        if (!confirmed) throw new InvalidOperationException("Confirm before copying this transcript to your account.");
         if (string.IsNullOrWhiteSpace(transcript) || System.Text.Encoding.UTF8.GetByteCount(transcript) > 512 * 1024) throw new InvalidOperationException("Choose a non-empty transcript under 512 KiB.");
         using var response = await Send("PUT", $"meetings/{Id(meetingId)}/imports/{Id(importId)}", token, new { consent = true, transcript });
     }

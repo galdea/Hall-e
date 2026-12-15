@@ -76,7 +76,7 @@ test('the robot is retired from the packaged app', () => {
 
 test('the app is labelled Imba Context; package id, namespace and links are unchanged', () => {
   const gradle = readFileSync(new URL('../../app/build.gradle.kts', import.meta.url), 'utf8');
-  assert.match(gradle, /manifestPlaceholders\["appLabel"\] = if \(staging\) "Imba-Context Staging" else "Imba Context"/);
+  assert.match(gradle, /manifestPlaceholders\["appLabel"\] = if \(staging\) "Imba Context Staging" else "Imba Context"/);
   assert.match(gradle, /namespace = "app\.halle\.companion"/);
   assert.match(gradle, /applicationId = if \(staging\) "app\.halle\.companion\.staging" else "app\.halle\.companion"/);
 });

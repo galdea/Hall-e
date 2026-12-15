@@ -1044,7 +1044,7 @@ export async function upsertSourceBinding(db, ownerUserId, {
   nowIso = new Date().toISOString(),
 }) {
   // Never store raw bearer tokens or OAuth secrets inside source bindings.
-  if (credentialRef && /^(ghp_|gho_|ya29\.|Bearer\s|sk-|eyJ)/i.test(credentialRef)) {
+  if (credentialRef && /^(ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|ya29\.|Bearer\s|Basic\s|Authorization:|sk-|eyJ|xox[bp]-|AIza)/i.test(credentialRef)) {
     throw new Error("raw_secret_not_allowed_in_source_binding");
   }
   const saved = await db.prepare(`

@@ -42,7 +42,7 @@
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 	<key>NSCalendarsFullAccessUsageDescription</key>
-	<string>Imba Context reads calendars you select to show meetings, invitation links, and reminders. It does not edit events or read your email.</string>
+	<string>Imba Context reads calendars you select to show meetings, invitation links, and reminders. If you enable time protection, it also creates and removes its own busy blocks.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Imba Context records meeting audio only when you explicitly start a recording.</string>
 	<key>NSAudioCaptureUsageDescription</key>

@@ -29,6 +29,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.net.URI
 
 open class AccountCalendarActivity : CalendarAccountAccessActivity() {
     override fun repaintCalendarAccounts() = render()
@@ -78,6 +79,13 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
     private var deleting = false
     private var sharing = false
     private var active = false
+    private var calendarProtectionSession: AccountSession? = null
+    private var calendarProtectionSnapshot: JSONObject? = null
+    private var calendarProtectionUnavailable = false
+    private var calendarProtectionLoading = false
+    private var calendarProtectionProblem = false
+    private var calendarProtectionManaging = false
+    private var calendarProtectionGeneration = 0
     private val transcriptLoads = mutableMapOf<String, TranscriptLoad>()
     /** Photos are their own thread: a page of fifty thumbnails must not queue behind a sign-in. */
     private val gallery = Executors.newSingleThreadExecutor()
@@ -271,7 +279,13 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
             }
         }
     }
-    override fun onResume() { super.onResume(); active = true; PhoneRecognition.enter(this); forgetFailedMethods(); spendBrowserReturn(); render(); timer.post(tick) }
+    override fun onResume() {
+        super.onResume(); active = true; PhoneRecognition.enter(this); forgetFailedMethods(); spendBrowserReturn(); render()
+        if (intent.getBooleanExtra(EXTRA_MANAGE_ACCOUNT, false) && offerCalendarFor == null) {
+            sessions.current()?.let { refreshCalendarProtection(it, force = true) }
+        }
+        timer.post(tick)
+    }
     override fun onPause() { photoViewer?.dismiss(); photoViewer = null
         legacyPreviewDialog?.dismiss(); PhoneRecognition.leave(this); playbackGeneration++; player?.release(); player = null; active = false; timer.removeCallbacks(tick); timer.removeCallbacks(repaintPhotos); super.onPause() }
     override fun onDestroy() {
@@ -406,6 +420,15 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
     private fun render() {
         if (isFinishing || isDestroyed) return
         val session = sessions.current()
+        if (calendarProtectionSession != session) {
+            calendarProtectionSession = session
+            calendarProtectionSnapshot = null
+            calendarProtectionUnavailable = false
+            calendarProtectionLoading = false
+            calendarProtectionProblem = false
+            calendarProtectionManaging = false
+            calendarProtectionGeneration++
+        }
         projectDialogs.filterValues { it != session }.keys.toList().forEach { it.dismiss() }
         // Signing out, or signing in as somebody else without leaving the screen: one account's
         // photographed notes are never left in the cache while another account is on screen.
@@ -496,6 +519,8 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                 settle("setup:" + session.scope, previousScroll)
                 return
             }
+            calendarProtectionSection(session)
+            localCalendarProtectionSection(session)
             if (!usesStagingMailbox(session.origin)) {
                 val supported = availableMethods(session.origin)
                 val choices = supported?.offered().orEmpty()
@@ -713,6 +738,201 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         }
     }
 
+    /** Small entry to the account service's own, server-managed calendar protection settings. */
+    private fun calendarText(es: String, en: String) = if (Locale.getDefault().language == "es") es else en
+
+    /** Local fallback for calendars that Android already syncs. Unlike cloud protection this only
+     *  runs while this phone's Imba app is awake, and it never creates or declines invitations. */
+    private fun localCalendarProtectionSection(session: AccountSession) {
+        if (sessions.current() != session) return
+        val bridge = LocalCalendarProtection(this, session.scope)
+        bridge.cloudActive = calendarProtectionSnapshot?.optString("mode")?.let { it != "off" } ?: bridge.cloudActive
+        if (calendarProtectionUnavailable) bridge.cloudActive = false
+        if (bridge.cloudActive) {
+            if (bridge.enabled) auth.execute { runCatching { bridge.disableAndRemoveOwned() } }
+            return
+        }
+        val card = ui.card()
+        add(ui.heading(calendarText("Protección en este teléfono", "Protection on this phone")), card)
+        add(ui.muted(calendarText(
+            "Crea bloques privados «Ocupado» en calendarios que ya estén sincronizados con Android. Solo funciona en un dispositivo cuando Imba se abre; Outlook debe estar sincronizado en los ajustes del teléfono. No envía ni rechaza invitaciones.",
+            "Adds private ‘Busy’ blocks to calendars already synced with Android. It runs on one device when Imba is opened; Outlook must be syncing in Android settings. It never sends or declines invitations.")), card)
+        val chosen = bridge.selectedIds
+        val active = bridge.enabled && chosen.size >= 2
+        add(ui.muted(if (active) calendarText("Activa en este teléfono · ${chosen.size} calendarios", "On on this phone · ${chosen.size} calendars")
+            else calendarText("Desactivada", "Off")), card)
+        action(OrbitaButton.SECONDARY, calendarText("Elegir calendarios", "Choose calendars"), card) {
+            if (sessions.current() != session) return@action
+            if (!bridge.hasReadWritePermission()) {
+                requestPermissions(arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR), LOCAL_CALENDAR_PERMISSION)
+            } else showLocalCalendarChooser(session)
+        }
+        action(if (active) OrbitaButton.TEXT else OrbitaButton.PRIMARY,
+            if (active) calendarText("Desactivar y quitar mis bloques", "Turn off and remove my blocks") else calendarText("Activar en este teléfono", "Turn on for this phone"), card) {
+            if (sessions.current() != session) return@action
+            if (active) {
+                bridge.disableAndRemoveOwned()
+                render()
+            } else if (!bridge.hasReadWritePermission()) {
+                requestPermissions(arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR), LOCAL_CALENDAR_PERMISSION)
+            } else if (chosen.size < 2) showLocalCalendarChooser(session)
+            else {
+                bridge.enabled = true
+                auth.execute { runCatching { bridge.synchronize() } }
+                render()
+            }
+        }
+        add(card)
+    }
+
+    private fun showLocalCalendarChooser(session: AccountSession) {
+        val bridge = LocalCalendarProtection(this, session.scope)
+        val options = runCatching { bridge.choices() }.getOrElse {
+            message(calendarText("No se pudo leer la lista de calendarios.", "Could not read the calendar list.")); return
+        }
+        if (options.size < 2) {
+            message(calendarText("Android necesita al menos dos calendarios Google u Outlook con permiso de escritura. Primero actívalos en Ajustes del teléfono.",
+                "Android needs at least two writable Google or Outlook calendars. Turn them on in the phone settings first.")); return
+        }
+        val selected = bridge.selectedIds.toMutableSet()
+        val labels = options.map { "${it.provider} · ${it.name} (${it.account})" }.toTypedArray()
+        val checked = BooleanArray(options.size) { options[it].id in selected }
+        AlertDialog.Builder(this).setTitle(calendarText("Calendarios para proteger", "Calendars to protect"))
+            .setMultiChoiceItems(labels, checked) { _, index, value -> if (value) selected.add(options[index].id) else selected.remove(options[index].id) }
+            .setNegativeButton(calendarText("Cancelar", "Cancel"), null)
+            .setPositiveButton(calendarText("Guardar", "Save")) { _, _ ->
+                if (sessions.current() != session) return@setPositiveButton
+                if (selected.size < 2) message(calendarText("Elige al menos dos calendarios.", "Choose at least two calendars."))
+                else runCatching { bridge.saveSelection(selected) }.onSuccess { render() }
+                    .onFailure { message(calendarText("No se pudieron guardar esos calendarios.", "Could not save those calendars.")) }
+            }.show()
+    }
+
+    private fun calendarProtectionSection(session: AccountSession) {
+        if (calendarProtectionUnavailable || calendarProtectionSession != session) return
+        refreshCalendarProtection(session)
+        val snapshot = calendarProtectionSnapshot
+        if (snapshot == null && !calendarProtectionProblem) return
+        val card = ui.card()
+        add(ui.heading(calendarText("Proteger mi horario", "Protect my time")), card)
+        add(ui.muted(calendarText("Coordina las horas ocupadas aunque Imba esté cerrada.", "Keep busy times aligned while Imba is closed.")), card)
+        when {
+            calendarProtectionProblem && snapshot == null -> add(ui.muted(calendarText("No se pudo comprobar ahora.", "Could not check right now.")), card)
+            snapshot != null -> {
+                val mode = snapshot.optString("mode", "off")
+                val line = when {
+                    snapshot.optBoolean("failed") -> calendarText("La sincronización necesita atención.", "Sync needs attention.")
+                    snapshot.optBoolean("pending") -> calendarText("Sincronización en curso.", "Sync in progress.")
+                    snapshot.optInt("attention") > 0 -> calendarText("Hay elementos que necesitan atención.", "Some items need attention.")
+                    mode != "off" -> calendarText("Protección activa.", "Protection is on.")
+                    else -> calendarText("Protección desactivada.", "Protection is off.")
+                }
+                add(ui.muted(line), card)
+            }
+        }
+        if (calendarProtectionProblem && snapshot != null) {
+            add(ui.muted(calendarText("No se pudo actualizar el estado.", "Could not refresh the status.")), card)
+        }
+        action(OrbitaButton.SECONDARY, if (calendarProtectionManaging) calendarText("Abriendo…", "Opening…") else calendarText("Administrar protección", "Manage protection"),
+            card, calendarText("Administrar la protección del horario", "Manage calendar protection")) {
+            openCalendarProtectionSettings(session)
+        }
+        if (calendarProtectionProblem) action(OrbitaButton.TEXT, calendarText("Reintentar", "Try again"), card) {
+            refreshCalendarProtection(session, force = true)
+        }
+        card.isEnabled = !calendarProtectionManaging
+        add(card)
+    }
+
+    private fun refreshCalendarProtection(session: AccountSession, force: Boolean = false) {
+        if (sessions.current() != session || calendarProtectionUnavailable || calendarProtectionLoading) return
+        if (!force && calendarProtectionSession == session &&
+            (calendarProtectionSnapshot != null || calendarProtectionProblem)) return
+        calendarProtectionSession = session
+        calendarProtectionLoading = true
+        calendarProtectionProblem = false
+        val generation = ++calendarProtectionGeneration
+        auth.execute {
+            val result = runCatching {
+                if (sessions.current() != session) throw IllegalStateException("Session changed")
+                AccountTransport.request(session.origin, "/calendar-sync", "GET", session.token)
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed || generation != calendarProtectionGeneration || sessions.current() != session) return@runOnUiThread
+                calendarProtectionLoading = false
+                result.onSuccess { response ->
+                    if (!validCalendarProtectionSnapshot(response)) {
+                        calendarProtectionProblem = true
+                        calendarProtectionSnapshot = null
+                    } else {
+                        calendarProtectionSnapshot = response
+                        calendarProtectionProblem = false
+                        val bridge = LocalCalendarProtection(this@AccountCalendarActivity, session.scope)
+                        bridge.cloudActive = response.optString("mode", "off") != "off"
+                        if (bridge.cloudActive && bridge.enabled) auth.execute { runCatching { bridge.disableAndRemoveOwned() } }
+                    }
+                }.onFailure { error ->
+                    if (error is AccountHttpError && error.status == 404) {
+                        calendarProtectionUnavailable = true
+                        calendarProtectionSnapshot = null
+                        calendarProtectionProblem = false
+                        LocalCalendarProtection(this@AccountCalendarActivity, session.scope).cloudActive = false
+                    } else {
+                        if (error is AccountHttpError && error.status == 401) sessions.logout(session, false)
+                        calendarProtectionProblem = true
+                    }
+                }
+                render()
+            }
+        }
+    }
+
+    private fun validCalendarProtectionSnapshot(value: JSONObject): Boolean {
+        if (value.optString("mode") !in setOf("off", "notify", "decline", "remove")) return false
+        return value.has("pending") && value.has("failed") && value.has("attention") &&
+            (value.isNull("lastSync") || value.opt("lastSync") is Number)
+    }
+
+    private fun openCalendarProtectionSettings(session: AccountSession) {
+        if (calendarProtectionManaging || sessions.current() != session) return
+        calendarProtectionManaging = true
+        render()
+        auth.execute {
+            val result = runCatching {
+                if (sessions.current() != session) throw IllegalStateException("Session changed")
+                val response = AccountTransport.request(session.origin, "/calendar-sync/manage", "POST", session.token, JSONObject())
+                validateCalendarProtectionManageUrl(session.origin, response.getString("url"))
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                calendarProtectionManaging = false
+                if (sessions.current() != session) { render(); return@runOnUiThread }
+                result.onSuccess { url ->
+                    runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                        .onFailure { message(calendarText("No se pudo abrir el navegador.", "Could not open the browser.")) }
+                }.onFailure { error ->
+                    if (error is AccountHttpError && error.status == 401) sessions.logout(session, false)
+                    message(calendarText("No se pudo abrir la configuración. Inténtalo de nuevo.", "Could not open settings. Try again."))
+                }
+                render()
+            }
+        }
+    }
+
+    /** Reject redirects, alternate origins and query based tokens before launching an external browser. */
+    private fun validateCalendarProtectionManageUrl(configuredOrigin: String, raw: String): String {
+        require(raw.length in 1..8192)
+        val returned = URI(raw)
+        val expected = URI(accountOrigin(configuredOrigin))
+        require(returned.scheme.equals("https", true) && returned.host != null && returned.userInfo == null &&
+            returned.rawPath == "/calendar-sync/manage" && returned.rawQuery == null &&
+            returned.rawFragment?.matches(Regex("[a-f0-9]{64}")) == true)
+        fun origin(uri: URI) = URI("https", null, uri.host.lowercase(Locale.ROOT),
+            if (uri.port == 443) -1 else uri.port, null, null, null).toASCIIString()
+        require(origin(returned) == origin(expected))
+        return returned.toASCIIString()
+    }
+
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == GMAIL_CONSENT) {
@@ -903,7 +1123,10 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         }
         safeMeetingUrl(m.optNullableString("meetingUrl"))?.let { url ->
             action(OrbitaButton.SECONDARY, "Abrir enlace de reunión") {
-                startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)))
+                if (cal.media.activeRecording() != null || MobileMeetingStore(this).activeRecording() != null) {
+                    message("Ya hay una grabación activa. Revísala antes de iniciar otra.")
+                    openAccountMeetingLink(url)
+                } else startMeetingRecording(cal, m) { openAccountMeetingLink(url) }
             }
         }
         val pending = cal.pending(id)
@@ -1434,18 +1657,29 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
      */
     private fun shareLinkActions(into: LinearLayout, cal: AccountCalendar, meetingId: String,
                                  recordingId: String, title: String) {
-        val stored = cal.shareLinks.link(meetingId, recordingId)
+        val stored = cal.shareLinks.activeLink(meetingId, recordingId)
         if (stored == null) {
-            action(OrbitaButton.SECONDARY, "Crear enlace", into,
-                "Crea un enlace público de solo lectura para esta transcripción") {
+            action(OrbitaButton.SECONDARY, "Compartir enlace", into,
+                "Crea y comparte un enlace público de solo lectura") {
                 if (sessions.current() != cal.session || sharing) return@action
-                dialog().setTitle("¿Crear un enlace público?")
-                    .setMessage("Cualquiera con el enlace podrá leer esta transcripción, sin entrar a Imba Context. " +
-                        "Caduca en ${AccountShareLinks.DEFAULT_DAYS} días y puedes desactivarlo cuando quieras, " +
-                        "pero un enlace ya enviado no se puede recuperar.")
-                    .setNegativeButton("Cancelar", null)
-                    .setPositiveButton("Crear enlace") { _, _ -> createShareLink(cal, meetingId, recordingId, title) }
-                    .showFor(cal)
+                shareRequest(cal, "No se pudo comprobar el enlace", done = { plan ->
+                    when (plan) {
+                        is ShareLinkPlan.Reuse -> transcriptActions.shareLink(plan.url, TranscriptMarkdown.subject(title))
+                        is ShareLinkPlan.ReplaceRemote -> dialog().setTitle("Ya existe un enlace activo")
+                            .setMessage("Esta transcripción ya tiene un enlace público creado en otro dispositivo. Por seguridad no se puede volver a mostrar. ¿Quieres desactivarlo y crear uno nuevo?")
+                            .setNegativeButton("Cancelar", null)
+                            .setPositiveButton("Desactivar y crear nuevo") { _, _ ->
+                                replaceAndCreateShareLink(cal, meetingId, recordingId, title, plan.activeShareIds)
+                            }.showFor(cal)
+                        is ShareLinkPlan.CreateNew -> dialog().setTitle("¿Crear un enlace público?")
+                            .setMessage("Cualquiera con el enlace podrá leer esta transcripción sin iniciar sesión. " +
+                                "Caduca en ${AccountShareLinks.DEFAULT_DAYS} días y puedes desactivarlo cuando quieras, " +
+                                "pero un enlace ya enviado no se puede recuperar.")
+                            .setNegativeButton("Cancelar", null)
+                            .setPositiveButton("Crear y compartir") { _, _ -> createShareLink(cal, meetingId, recordingId, title) }
+                            .showFor(cal)
+                    }
+                }) { cal.shareLinks.resolvePlan(meetingId, recordingId, request = it) }
             }
             return
         }
@@ -1453,9 +1687,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         val until = stored.optLong("expiresAt", 0L).takeIf { it > 0 }
             ?.let { runCatching { local(Instant.ofEpochMilli(it).toString()) }.getOrNull() }
         add(ui.muted(if (until == null) "Enlace público activo." else "Enlace público activo hasta $until."), into)
-        action(OrbitaButton.SECONDARY, "Copiar enlace", into,
-            "Copia el enlace público de esta transcripción") { transcriptActions.copyLink(url) }
-        action(OrbitaButton.SECONDARY, "Compartir enlace…", into,
+        action(OrbitaButton.SECONDARY, "Compartir enlace", into,
             "Envía el enlace público con otra app") { transcriptActions.shareLink(url, TranscriptMarkdown.subject(title)) }
         action(OrbitaButton.DANGER_QUIET, "Desactivar enlace…", into,
             "Deja de dar acceso público a esta transcripción") {
@@ -1471,10 +1703,15 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
 
     private fun createShareLink(cal: AccountCalendar, meetingId: String, recordingId: String, title: String) {
         shareRequest(cal, "No se pudo crear el enlace", done = { stored ->
-            val url = stored.getString("url")
-            transcriptActions.copyLink(url)
-            transcriptActions.shareLink(url, TranscriptMarkdown.subject(title))
+            transcriptActions.shareLink(stored.getString("url"), TranscriptMarkdown.subject(title))
         }) { cal.shareLinks.create(meetingId, recordingId, ZoneId.systemDefault().id, request = it) }
+    }
+
+    private fun replaceAndCreateShareLink(cal: AccountCalendar, meetingId: String, recordingId: String,
+                                          title: String, activeShareIds: List<String>) {
+        shareRequest(cal, "No se pudo crear el enlace", done = { stored ->
+            transcriptActions.shareLink(stored.getString("url"), TranscriptMarkdown.subject(title))
+        }) { cal.shareLinks.replaceRemoteAndCreate(meetingId, recordingId, ZoneId.systemDefault().id, activeShareIds, request = it) }
     }
 
     private fun revokeShareLink(cal: AccountCalendar, meetingId: String, recordingId: String) {
@@ -2019,12 +2256,22 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                 if (token.isEmpty()) { message("Ingresa un token válido."); return@setPositiveButton }
                 val repo = boundSharedProjectRepository(this, sessions, cal.session, sessions.activeStamp())
                 auth.execute {
-                    val res = runCatching { repo.acceptInvitation(token) }
+                    val res = runCatching {
+                        val accepted = repo.acceptInvitation(token)
+                        val joinedId = accepted.optNullableString("projectId")
+                        val joinedName = if (accepted.optString("status") != "pending_approval" && joinedId != null) {
+                            runCatching { repo.membershipsOfMine().firstOrNull { it.projectId == joinedId }?.projectName }.getOrNull()
+                        } else null
+                        accepted to joinedName
+                    }
                     runOnUiThread {
                         if (isFinishing || isDestroyed || sessions.current() != cal.session) return@runOnUiThread
-                        res.onSuccess {
-                            message("Invitación aceptada.")
+                        res.onSuccess { (accepted, joinedName) ->
+                            val pendingApproval = accepted.optString("status") == "pending_approval"
+                            message(if (pendingApproval) "Solicitud enviada. El dueño debe aprobarla."
+                                else "Te uniste a ${joinedName ?: "el proyecto"}.")
                             sync()
+                            if (!pendingApproval) sharedProjectsWithMeDialog(cal, focusProjectId = accepted.optNullableString("projectId"))
                         }.onFailure { message(it.message ?: "No se pudo aceptar la invitación.") }
                     }
                 }
@@ -2058,8 +2305,9 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                                         runOnUiThread {
                                             if (isFinishing || isDestroyed || sessions.current() != cal.session) return@runOnUiThread
                                             accepted.onSuccess {
-                                                message(if (it.optString("status") == "pending_approval") "Solicitud enviada. El dueño debe aprobarla." else "Te uniste a ${selected.projectName}.")
-                                                sharedProjectsWithMeDialog(cal)
+                                                val pendingApproval = it.optString("status") == "pending_approval"
+                                                message(if (pendingApproval) "Solicitud enviada. El dueño debe aprobarla." else "Te uniste a ${selected.projectName}.")
+                                                if (!pendingApproval) sharedProjectsWithMeDialog(cal, focusProjectId = selected.projectId)
                                             }.onFailure { error -> message(error.message ?: "No se pudo aceptar la invitación.") }
                                         }
                                     }
@@ -2072,13 +2320,18 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         }
     }
 
-    private fun sharedProjectsWithMeDialog(cal: AccountCalendar) {
+    private fun sharedProjectsWithMeDialog(cal: AccountCalendar, focusProjectId: String? = null) {
         val repo = boundSharedProjectRepository(this, sessions, cal.session, sessions.activeStamp())
         auth.execute {
             val result = runCatching { repo.membershipsOfMine() }
             runOnUiThread {
                 if (isFinishing || isDestroyed || sessions.current() != cal.session) return@runOnUiThread
                 result.onSuccess { memberships ->
+                    val focused = focusProjectId?.let { id -> memberships.firstOrNull { it.projectId == id && it.status == "active" } }
+                    if (focused != null) {
+                        openIncomingSharedMeetings(cal, repo, focused)
+                        return@onSuccess
+                    }
                     if (memberships.isEmpty()) {
                         dialog().setTitle("Proyectos compartidos conmigo").setMessage("Los proyectos que aceptes aparecerán aquí.")
                             .setPositiveButton("Cerrar", null).showFor(cal)
@@ -2665,7 +2918,12 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
     }
 
     /** 1-tap recording for an account meeting: starts immediately and queues automatic cloud transcription. */
-    private fun startMeetingRecording(cal: AccountCalendar, m: JSONObject) {
+    private fun openAccountMeetingLink(url: String) {
+        runCatching { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url))) }
+            .onFailure { message("No hay una aplicación para abrir este enlace.") }
+    }
+
+    private fun startMeetingRecording(cal: AccountCalendar, m: JSONObject, afterStart: (() -> Unit)? = null) {
         if (cal.media.activeRecording() != null || MobileMeetingStore(this).activeRecording() != null) {
             message("Detén primero la grabación activa.")
             return
@@ -2678,6 +2936,22 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                 if (autoProvider != null) cal.enqueueAudio(m.getString("id"), draft.id, autoProvider, locale)
                 if (!MeetingRecordingService.start(this, draft.id, accountScope = cal.session.scope)) {
                     message("No se pudo encender el micrófono.")
+                } else if (afterStart != null) {
+                    val deadline = android.os.SystemClock.elapsedRealtime() + 15_000L
+                    val waitForCapture = object : Runnable {
+                        override fun run() {
+                            if (!active || sessions.current()?.token != cal.session.token) return
+                            val status = cal.media.find(draft.id)?.status
+                            when {
+                                status == MobileMeetingStatus.RECORDING || status == MobileMeetingStatus.PAUSED -> afterStart()
+                                status == MobileMeetingStatus.FAILED || status == MobileMeetingStatus.INTERRUPTED ||
+                                    android.os.SystemClock.elapsedRealtime() >= deadline ->
+                                    message("No se pudo confirmar la grabación. Abre el enlace otra vez para intentar de nuevo.")
+                                else -> timer.postDelayed(this, 250L)
+                            }
+                        }
+                    }
+                    timer.postDelayed(waitForCapture, 250L)
                 }
                 render()
                 timer.postDelayed({ if (active) render() }, 800)
@@ -2692,6 +2966,12 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
     override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, grants: IntArray) {
         super.onRequestPermissionsResult(code, permissions, grants)
         if (meetingPhotoActions.permissionResult(code, permissions, grants)) return
+        if (code == LOCAL_CALENDAR_PERMISSION) {
+            val session = sessions.current() ?: return
+            if (LocalCalendarProtection(this, session.scope).hasReadWritePermission()) showLocalCalendarChooser(session)
+            else message(calendarText("Sin acceso de lectura y escritura, no se crearán bloques.", "Without read and write access, no busy blocks will be created."))
+            return
+        }
         if (code != 22) return
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             // The permission result can precede onResume. Starting still requires a foreground activity.
@@ -2893,6 +3173,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         }
     }
     companion object {
+        private const val LOCAL_CALENDAR_PERMISSION = 86
         private val UNSET_PHOTO_SCOPE = Any()
         internal fun accountsIntent(context: android.content.Context) =
             Intent(context, AccountCalendarActivity::class.java).putExtra(EXTRA_MANAGE_ACCOUNT, true)

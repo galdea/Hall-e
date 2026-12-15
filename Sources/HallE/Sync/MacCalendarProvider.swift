@@ -72,11 +72,13 @@ final class MacCalendarProvider {
         }
     }
 
-    func events(calendarID: String, from: Date, to: Date, fetchedAt: Date) throws -> [CalendarEvent] {
+    func events(calendarID: String, from: Date, to: Date, fetchedAt: Date) throws -> [(CalendarEvent, Bool)] {
         guard Self.enabled && Self.authorized else { throw CalendarAccessError.denied }
         guard let calendar = store.calendar(withIdentifier: calendarID) else { throw CalendarAccessError.missingCalendar }
         let predicate = store.predicateForEvents(withStart: from, end: to, calendars: [calendar])
-        return store.events(matching: predicate).compactMap { MacCalendarEventMapper.map($0, fetchedAt: fetchedAt) }
+        return store.events(matching: predicate).compactMap { event in
+            MacCalendarEventMapper.map(event, fetchedAt: fetchedAt).map { ($0, event.availability == .free) }
+        }
     }
 
     /// Query current EventKit instances only after single-account ownership and selection have been checked.
