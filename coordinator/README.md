@@ -12,6 +12,10 @@ Before serving the invitation and approval routes, inspect the target D1 databas
 
 The first-create invitation flow also uses a nullable `retry_key` on `imba_project_invitations`. Existing databases acquire it and its index on first use. To apply the change during deployment preflight, record the recovery bookmark, inspect `PRAGMA table_info(imba_project_invitations)`, and apply [the invitation retry upgrade](upgrades/invitation-retry-key.sql) when the column is missing. Legacy invitations keep their original token and expiry.
 
+## Upgrade existing context ontology and console bridge
+
+Fresh databases get the complete HAL-23 (`meeting_findings` plus the ontology columns on `project_tasks` and `project_decisions`) and HAL-24 (`imba_console_project_links`, `imba_console_work_orders`, `imba_console_execution_reports`, and their indexes) schema directly from `account-workspace-context.sql`. Before deploying to an existing D1 database, record a recovery bookmark, inspect `PRAGMA table_info(project_tasks)` and `PRAGMA table_info(project_decisions)`, and apply [the context ontology and console bridge upgrade](upgrades/context-ontology-console-bridge.sql) (applying only the `ALTER TABLE` statements for columns not yet present; table and index statements are repeatable). Runtime helpers (`ensureContextOntologySchema` and `ensureConsoleBridgeSchema`) remain aligned as a defensive fallback.
+
 ## Imba-Context account bookings
 
 Apply the repeatable `account*.sql` migrations in filename order before upgrading the account Worker. In particular, `account-scheduling.sql` creates the hold and provider reference tables, and `account-versions.sql` installs their refresh triggers. An authenticated session advertises `features.scheduleProtection` when it serves this protocol.

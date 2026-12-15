@@ -8,8 +8,11 @@ import {
   authorizeAndApplyContextCorrection,
   DEFAULT_MISTRAL_BASE_URL,
   DEFAULT_MISTRAL_MODEL,
+  ensureContextOntologySchema,
+  listMeetingFindings,
   persistMeetingAnalysis,
   recommendPreMeetingProject,
+  resolveMeetingFinding,
 } from "./account-context-engine.mjs";
 import {
   buildAuthorizedProjectBundle,
@@ -46,6 +49,7 @@ import {
   revokeContextItem,
   updateContextItem,
 } from "./imba-context-items.mjs";
+import { handleConsoleBridgeRoute } from "./imba-console-bridge.mjs";
 import { createGeminiDecisionsAdapter } from "./imba-gemini-decisions.mjs";
 import { buildMcpClientConfigPreview } from "./imba-mcp-scope.mjs";
 import {
@@ -150,6 +154,138 @@ function contextAccessFail(error, status, projectId = null) {
     return accountJSON({ error: "membership_revoked", purgeCaches: true, projectId }, 403);
   }
   return fail(error, status);
+}
+
+const MAX_DECISIONS_PASS_FINDINGS = 5;
+
+async function runBoundedDecisionsPass(db, env, userId, meetingId, {
+  transcriptText = "",
+  authorizedAudioRef = null,
+  pendingFindings = [],
+} = {}) {
+  const remaining = pendingFindings.length;
+  const hasAdapter = Boolean(env?.IMBA_GEMINI_DECISIONS_ADAPTER);
+  const hasApiKey = Boolean(String(env?.IMBA_GEMINI_API_KEY || env?.GEMINI_API_KEY || "").trim());
+  if (remaining === 0 || env?.IMBA_GEMINI_DECISIONS_ENABLED === "off" || (!hasAdapter && !hasApiKey)) {
+    return { attempted: false, resolved: 0, remaining };
+  }
+
+  const candidates = pendingFindings.slice(0, MAX_DECISIONS_PASS_FINDINGS);
+  const lines = String(transcriptText ?? "").split(/\r?\n/u).map(l => l.trim()).filter(Boolean);
+  // Space synthetic line windows > 15s apart so selectFlaggedDecisionSpans does not
+  // falsely mark every adjacent line as a rapid speaker overlap or coalesce unrelated turns.
+  const transcriptSegments = lines.map((text, idx) => ({
+    id: `line-${idx}`,
+    text,
+    startMs: idx * 20_000,
+    endMs: idx * 20_000 + 1000,
+  }));
+  const findRef = quote => {
+    const q = String(quote ?? "").trim().toLowerCase();
+    if (!q) return "session:0";
+    const hit = transcriptSegments.find(s => s.text.toLowerCase().includes(q.slice(0, 40)));
+    return hit ? hit.id : "session:0";
+  };
+  const candidateTasks = candidates
+    .filter(f => f.kind === "task")
+    .map(f => ({
+      id: f.id,
+      title: f.title,
+      status: f.claim_status,
+      ownerDisplay: null,
+      ownerConfirmed: false,
+      evidence: { sourceRef: findRef(f.source_quote) },
+    }));
+  const candidateDecisions = candidates
+    .filter(f => f.kind === "decision")
+    .map(f => ({
+      id: f.id,
+      decision: f.title,
+      status: f.claim_status,
+      evidence: { sourceRef: findRef(f.source_quote) },
+    }));
+
+  const adapter = env?.IMBA_GEMINI_DECISIONS_ADAPTER ?? createGeminiDecisionsAdapter(env);
+  let evalResult;
+  try {
+    evalResult = await adapter.evaluate({
+      sessionId: meetingId,
+      audioRef: authorizedAudioRef && typeof authorizedAudioRef === "object"
+        ? authorizedAudioRef
+        : { authorized: true },
+      transcriptSegments,
+      tasks: candidateTasks,
+      decisions: candidateDecisions,
+      findings: candidates,
+    });
+  } catch {
+    return { attempted: true, resolved: 0, remaining, error: "decisions_pass_failed" };
+  }
+
+  // Conservative promotion: only resolve a non-superseding finding with explicit high-certainty
+  // textual evidence and a known project_id; anything doubtful remains held for human confirmation.
+  const candidateById = new Map(candidates.map(f => [f.id, f]));
+  let resolved = 0;
+  if (Array.isArray(evalResult?.resolutions)) {
+    for (const res of evalResult.resolutions) {
+      const finding = candidateById.get(res?.findingId);
+      if (!finding) continue;
+      if (finding.claim_status === "supersedes_candidate") continue;
+      if (!finding.project_id) continue;
+      if (res?.action !== "confirm" || res?.clearEvidence !== true || res?.uncertain === true) continue;
+      if (Number(res?.confidence) < 0.9) continue;
+      try {
+        const outcome = await resolveMeetingFinding(db, userId, meetingId, finding.id, {
+          action: "confirm",
+          projectId: finding.project_id,
+          actorType: "halle_ai",
+          actorName: "gemini-decisions",
+        });
+        if (outcome.ok) resolved++;
+      } catch {
+        // Fail-safe: keep finding held for human review.
+      }
+    }
+  }
+
+  return {
+    attempted: true,
+    resolved,
+    remaining: Math.max(0, remaining - resolved),
+    ...(evalResult?.skippedReason ? { skippedReason: evalResult.skippedReason } : {}),
+    ...(Array.isArray(evalResult?.suggestions) && evalResult.suggestions.length > 0 ? { suggestions: evalResult.suggestions } : {}),
+    ...(Array.isArray(evalResult?.contradictions) && evalResult.contradictions.length > 0 ? { contradictions: evalResult.contradictions } : {}),
+  };
+}
+
+function summarizePendingFindings(findings = []) {
+  return findings.map(f => ({
+    id: f.id,
+    kind: f.kind,
+    title: f.title,
+    detail_text: f.detail_text,
+    source_quote: f.source_quote,
+    claim_status: f.claim_status,
+    project_id: f.project_id,
+    supersedes_decision_id: f.supersedes_decision_id,
+    quote_verified: Boolean(f.quote_verified),
+  }));
+}
+
+// Compact current state per owned project (confirmed decisions, open tasks) for the strict 2-layer mode.
+async function loadActiveProjectStates(db, userId, projects = [], meetingId = null) {
+  await ensureContextOntologySchema(db);
+  const states = {};
+  for (const project of projects) {
+    const { results: decisions } = await db.prepare(
+      "SELECT id, decision FROM project_decisions WHERE user_id=? AND project_id=? AND claim_status='confirmed' AND (? IS NULL OR source_meeting_id IS NULL OR source_meeting_id<>?) ORDER BY decided_at DESC LIMIT 40"
+    ).bind(userId, project.id, meetingId, meetingId).all();
+    const { results: tasks } = await db.prepare(
+      "SELECT id, title, status FROM project_tasks WHERE user_id=? AND project_id=? AND status IN ('open', 'in_progress', 'blocked') ORDER BY updated_at DESC LIMIT 40"
+    ).bind(userId, project.id).all();
+    states[project.id] = { decisions: decisions ?? [], tasks: tasks ?? [] };
+  }
+  return states;
 }
 
 async function loadUserCatalog(db, userId) {
@@ -918,6 +1054,13 @@ async function handleSyncRoutes(request, env, userId, scopeId, action, rest, url
   return fail("not_found", 404);
 }
 
+async function plannerProjectAccess(db, userId, projectId, body, capability) {
+  const ownerUserId = typeof body.ownerUserId === "string" && body.ownerUserId.trim() ? body.ownerUserId.trim() : null;
+  const access = await resolveAuthorizedProjectCorpus(db, userId, { ownerUserId, projectId, capability });
+  if (access.allowed) return { ok: true, ownerUserId: access.ownerUserId };
+  return { ok: false, response: contextAccessFail(access.reason, access.status ?? accessErrorStatus(access.reason), projectId) };
+}
+
 async function handlePlannerRoutes(request, env, userId, target, action, rest) {
   if (env?.IMBA_PLANNER_ENABLED === "off") return fail("planner_disabled", 403);
   const db = env.ACCOUNT_DB;
@@ -929,6 +1072,13 @@ async function handlePlannerRoutes(request, env, userId, target, action, rest) {
     const body = parsed.body;
     const sessionId = String(body.sessionId ?? "").trim();
     if (!sessionId) return fail("session_id_required", 400);
+    const projectId = body.projectId == null ? null : String(body.projectId).trim();
+    let revisionOwnerUserId = userId;
+    if (projectId) {
+      const auth = await plannerProjectAccess(db, userId, projectId, body, body.saveRevision === true ? "write" : "read");
+      if (!auth.ok) return auth.response;
+      revisionOwnerUserId = auth.ownerUserId;
+    }
 
     const draft = await buildPlannerDraft({
       sessionId,
@@ -941,8 +1091,8 @@ async function handlePlannerRoutes(request, env, userId, target, action, rest) {
     });
 
     if (body.saveRevision === true) {
-      const savedRevision = await saveAndReviewContextRevision(db, userId, {
-        projectId: body.projectId ? String(body.projectId) : null,
+      const savedRevision = await saveAndReviewContextRevision(db, revisionOwnerUserId, {
+        projectId: projectId || null,
         sessionId,
         transcriptRev: Number.isSafeInteger(body.transcriptRev) && body.transcriptRev > 0 ? body.transcriptRev : 1,
         summaryMd: String(body.summaryMd ?? ""),
@@ -971,9 +1121,16 @@ async function handlePlannerRoutes(request, env, userId, target, action, rest) {
       const body = parsed.body;
       const sessionId = String(body.sessionId ?? "").trim();
       if (!sessionId) return fail("session_id_required", 400);
+      const projectId = body.projectId == null ? null : String(body.projectId).trim();
+      let revisionOwnerUserId = userId;
+      if (projectId) {
+        const auth = await plannerProjectAccess(db, userId, projectId, body, "write");
+        if (!auth.ok) return auth.response;
+        revisionOwnerUserId = auth.ownerUserId;
+      }
 
-      const saved = await saveAndReviewContextRevision(db, userId, {
-        projectId: body.projectId ? String(body.projectId) : null,
+      const saved = await saveAndReviewContextRevision(db, revisionOwnerUserId, {
+        projectId: projectId || null,
         sessionId,
         transcriptRev: Number.isSafeInteger(body.transcriptRev) && body.transcriptRev > 0 ? body.transcriptRev : 1,
         stage: typeof body.stage === "string" && ["captured", "transcribed", "synthesizing", "md_pending", "draft"].includes(body.stage)
@@ -1357,7 +1514,7 @@ export async function contextRoutes(request, env, userId, segments) {
     const outcome = await authorizeAndApplyContextCorrection(db, userId, {
       ownerUserId: typeof body.ownerUserId === "string" && body.ownerUserId ? body.ownerUserId : null,
       targetProjectId: String(body.targetProjectId),
-      meetingId: body.meetingId ?? null,
+      meetingId: body.meetingId ? normalizeMeetingId(body.meetingId) : null,
       segmentIds: Array.isArray(body.segmentIds) ? body.segmentIds : [],
       initiativeTag: body.initiativeTag ? String(body.initiativeTag) : null,
       matchPhrases: Array.isArray(body.matchPhrases) ? body.matchPhrases : [],
@@ -1372,10 +1529,13 @@ export async function contextRoutes(request, env, userId, segments) {
 
   // GET /account/v1/context/meetings/:meetingId
   // POST /account/v1/context/meetings/:meetingId/analyze
-  if (sub === "meetings" && target && rest.length === 0) {
+  // GET /account/v1/context/meetings/:meetingId/findings
+  // POST /account/v1/context/meetings/:meetingId/findings/:findingId/resolve
+  if (sub === "meetings" && target) {
     const meetingId = normalizeMeetingId(target);
     if (!meetingId) return fail("meeting_id_required", 400);
-    if (action === undefined && request.method === "GET") {
+    if (action === undefined && rest.length === 0) {
+      if (request.method !== "GET") return fail("method_not_allowed", 405);
       const { results: segmentsRows } = await db.prepare(
         "SELECT * FROM meeting_topic_segments WHERE user_id=? AND meeting_id=? ORDER BY ordinal ASC"
       ).bind(userId, meetingId).all();
@@ -1390,7 +1550,35 @@ export async function contextRoutes(request, env, userId, segments) {
       }, 200);
     }
 
-    if (action === "analyze" && request.method === "POST") {
+    if (action === "findings" && rest.length === 0) {
+      if (request.method !== "GET") return fail("method_not_allowed", 405);
+      const includeResolved = url.searchParams.get("includeResolved") === "true";
+      const listed = await listMeetingFindings(db, userId, meetingId, { includeResolved });
+      return accountJSON(listed, 200);
+    }
+
+    if (action === "findings" && rest.length === 2 && rest[1] === "resolve") {
+      if (request.method !== "POST") return fail("method_not_allowed", 405);
+      const findingId = String(rest[0] ?? "").trim();
+      if (!findingId) return fail("finding_id_required", 400);
+      const parsed = await readJsonObject(request);
+      if (!parsed.ok) return parsed.response;
+      const body = parsed.body;
+      const outcome = await resolveMeetingFinding(db, userId, meetingId, findingId, {
+        action: body.action,
+        projectId: typeof body.projectId === "string" && body.projectId.trim() ? body.projectId.trim() : null,
+        actorName: userId,
+      });
+      if (!outcome.ok) return fail(outcome.error, outcome.status ?? 400);
+      return accountJSON({
+        ok: true,
+        finding: outcome.finding,
+        promotedEntityId: outcome.promotedEntityId,
+      }, 200);
+    }
+
+    if (action === "analyze" && rest.length === 0) {
+      if (request.method !== "POST") return fail("method_not_allowed", 405);
       const parsed = await readJsonObject(request);
       if (!parsed.ok) return parsed.response;
       const body = parsed.body;
@@ -1400,7 +1588,10 @@ export async function contextRoutes(request, env, userId, segments) {
       if (!apiKey) return fail("context_llm_unconfigured", 503);
 
       const { projects, people, correctionRules } = await loadUserCatalog(db, userId);
+      const activeProjectStates = await loadActiveProjectStates(db, userId, projects, meetingId);
       const analysis = await analyzeMeetingTranscript({
+        activeProjectStates,
+        verifyQuotes: true,
         meeting: {
           title: body.title || "",
           date: body.date || new Date().toISOString().slice(0, 10),
@@ -1421,7 +1612,19 @@ export async function contextRoutes(request, env, userId, segments) {
           model: env.ACCOUNT_CONTEXT_LLM_MODEL || DEFAULT_MISTRAL_MODEL,
         },
       });
-      const persisted = await persistMeetingAnalysis(db, userId, meetingId, analysis);
+      const persisted = await persistMeetingAnalysis(db, userId, meetingId, analysis, { transcriptText, activeProjectStates });
+      let pendingState = await listMeetingFindings(db, userId, meetingId);
+      const decisionsPass = pendingState.pendingCount > 0
+        ? await runBoundedDecisionsPass(db, env, userId, meetingId, {
+          transcriptText,
+          authorizedAudioRef: body.authorizedAudioRef && typeof body.authorizedAudioRef === "object" ? body.authorizedAudioRef : null,
+          pendingFindings: pendingState.findings,
+        })
+        : { attempted: false, resolved: 0, remaining: pendingState.pendingCount };
+      if (decisionsPass.resolved > 0) {
+        pendingState = await listMeetingFindings(db, userId, meetingId);
+      }
+
       const autoPublications = [];
       for (const projId of analysis.assigned_projects ?? []) {
         const segs = (analysis.segments ?? []).filter(s => s.segment_kind === "project_topic" && s.project_id === projId);
@@ -1443,10 +1646,12 @@ export async function contextRoutes(request, env, userId, segments) {
         meetingId,
         analysis,
         persisted,
+        pending_review_findings: summarizePendingFindings(pendingState.findings),
+        decisions_pass: decisionsPass,
         ...(autoPublications.length > 0 ? { autoPublications } : {}),
       }, 200);
     }
-    return fail("method_not_allowed", 405);
+    return fail("not_found", 404);
   }
 
   if (sub === "project-inbox" && target === undefined) {
@@ -1507,6 +1712,8 @@ export async function contextRoutes(request, env, userId, segments) {
 
   // /account/v1/context/projects/:projectId/...
   if (sub === "projects" && target && action) {
+    const bridged = await handleConsoleBridgeRoute(request, env, userId, target, action, rest);
+    if (bridged) return bridged;
     return handleProjectSubroutes(request, env, userId, target, action, rest, url);
   }
 

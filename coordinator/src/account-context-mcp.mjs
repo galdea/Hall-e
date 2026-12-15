@@ -152,6 +152,7 @@ const READ_TOOLS = [
       properties: {
         meetingId: { type: "string", description: "Meeting id from list_meetings." },
         includeBanter: { type: "boolean", description: "Include filtered banter blocks (default false)." },
+        project_id: { type: "string", description: "Optional project id: only segments routed to this authorized project." },
       },
     },
   },
@@ -537,12 +538,39 @@ const readHandlers = {
     const db = env.ACCOUNT_DB;
     const meetingId = String(args.meetingId ?? "").trim();
     const includeBanter = Boolean(args.includeBanter);
+    const requestedProject = String(args.project_id ?? "").trim();
     let sql = `SELECT id, ordinal, segment_kind, project_id, initiative_tag, suggested_new_project_name, confidence, routing_status, title, summary, clean_excerpt_md, updated_at
       FROM meeting_topic_segments WHERE user_id=? AND meeting_id=?`;
     if (!includeBanter) sql += " AND segment_kind <> 'banter'";
-    sql += " ORDER BY ordinal ASC";
-    const { results } = await db.prepare(sql).bind(actorUserId, meetingId).all();
-    return jsonResult({ meetingId, segments: results });
+
+    if (requestedProject) {
+      const access = await resolveAuthorizedProjectCorpus(db, actorUserId, { projectId: requestedProject, capability: "read" });
+      if (!access?.allowed) return projectAccessError(requestedProject, access?.reason ?? "project_not_found");
+      const targetProjectId = access.project?.id ?? requestedProject;
+      const { results } = await db.prepare(sql + " AND project_id=? ORDER BY ordinal ASC")
+        .bind(access.ownerUserId, meetingId, targetProjectId)
+        .all();
+      const segments = typeof access.filterRecords === "function"
+        ? access.filterRecords(results, { timestampField: "updated_at" })
+        : results;
+      return jsonResult({ meetingId, segments });
+    }
+
+    const { results } = await db.prepare(sql + " ORDER BY ordinal ASC").bind(actorUserId, meetingId).all();
+    // Hygiene: never surface segments routed to a project the actor can no longer read.
+    const verdicts = new Map();
+    const segments = [];
+    for (const row of results) {
+      if (row.project_id) {
+        if (!verdicts.has(row.project_id)) {
+          const access = await resolveAuthorizedProjectCorpus(db, actorUserId, { ownerUserId: actorUserId, projectId: row.project_id, capability: "read" });
+          verdicts.set(row.project_id, Boolean(access?.allowed));
+        }
+        if (!verdicts.get(row.project_id)) continue;
+      }
+      segments.push(row);
+    }
+    return jsonResult({ meetingId, segments });
   },
 };
 

@@ -1,0 +1,21 @@
+// Isolated owner-only template. Never point this at the live account database.
+// Substitute in a local copy and provision secret bindings separately.
+{
+  "name": "imba-calendar-trial",
+  "main": "src/account-pilot-worker.mjs",
+  "compatibility_date": "2026-09-15",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": {"enabled": false},
+  "triggers": {"crons":["*/5 * * * *","13 * * * *"]},
+  "d1_databases": [{"binding":"ACCOUNT_DB","database_name":"imba-calendar-trial","database_id":"REPLACE_ISOLATED_D1"}],
+  "vars": {
+    "ACCOUNT_PUBLIC_ORIGIN": "https://imba-calendar-trial.example.invalid",
+    "ACCOUNT_ALLOWED_EMAILS": "",
+    "ACCOUNT_PILOT_OWNER": "",
+    "CALENDAR_SYNC": "off",
+    "CALENDAR_TRIAL_EVENTS": "[]",
+    "CALENDAR_OUTLOOK_RESPONSES": "off"
+  }
+}

@@ -7,6 +7,7 @@ import test from "node:test";
 
 import accountWorker from "../src/account-worker.mjs";
 import { processPending } from "../src/account-recording.mjs";
+import { ensureConsoleBridgeSchema } from "../src/imba-console-bridge.mjs";
 import { memoryRecordingBucket, openAccountDatabase } from "../test-support/account.mjs";
 
 const prefix = "https://halle.test/account/v1";
@@ -906,6 +907,7 @@ test("account deletion needs the operator flag, a session and the typed confirma
 test("account deletion removes every row that refers to the user in every table, and keeps another user's", async (t) => {
   const { env, request, login } = accountFlow(t);
   const db = env.ACCOUNT_DB;
+  await ensureConsoleBridgeSchema(db);
   env.ACCOUNT_DELETION_ENABLED = "yes";
   // Share links are part of the account too: the scan below demands their table be filled and emptied.
   env.ACCOUNT_SHARE_LINKS = "on";
@@ -988,6 +990,14 @@ test("account deletion removes every row that refers to the user in every table,
         .bind(device.userId, meetingId, personId, `Person ${email}`, nowIso),
       db.prepare(`INSERT INTO meeting_topic_segments (user_id, id, meeting_id, ordinal, segment_kind, project_id, title, updated_at) VALUES (?,?,?,0,'project_topic',?,'Topic',?)`)
         .bind(device.userId, segmentId, meetingId, project.id, nowIso),
+      db.prepare(`INSERT INTO meeting_findings (id, user_id, meeting_id, segment_id, project_id, kind, title, detail_text, source_quote, quote_verified, claim_status, created_at, updated_at) VALUES (?,?,?,?,?,'task','Finding','Detail','Quote',1,'confirmed',?,?)`)
+        .bind(randomUUID(), device.userId, meetingId, segmentId, project.id, nowIso, nowIso),
+      db.prepare(`INSERT INTO imba_console_project_links (user_id, context_project_id, console_project_id, repo_hint, created_at, updated_at) VALUES (?,?,?,'galdea/Hall-e',?,?)`)
+        .bind(device.userId, project.id, `console-${project.id}`, nowIso, nowIso),
+      db.prepare(`INSERT INTO imba_console_work_orders (work_order_id, user_id, project_id, task_id, ticket_rev, context_rev, snapshot_id, status, payload_json, created_at, updated_at) VALUES (?,?,?,?,1,'ctx-rev','snap-1','issued','{}',?,?)`)
+        .bind(`wo-${device.userId}`, device.userId, project.id, taskId, nowIso, nowIso),
+      db.prepare(`INSERT INTO imba_console_execution_reports (dedupe_key, work_order_id, user_id, project_id, task_id, ticket_rev, context_rev, execution_state, provider_state, witness, outcome, payload_json, created_at) VALUES (?,?,?,?,?,1,'ctx-rev','tests_passed','ok','tests','accepted','{}',?)`)
+        .bind(`rep-${device.userId}`, `wo-${device.userId}`, device.userId, project.id, taskId, nowIso),
       db.prepare(`INSERT INTO project_tasks (user_id, id, project_id, title, owner_person_id, source_meeting_id, updated_at) VALUES (?,?,?,'Task',?,?,?)`)
         .bind(device.userId, taskId, project.id, personId, meetingId, nowIso),
       db.prepare(`INSERT INTO project_decisions (user_id, id, project_id, decision, decided_at, source_meeting_id) VALUES (?,?,?,'Decision',?,?)`)
@@ -1099,10 +1109,11 @@ test("account deletion removes every row that refers to the user in every table,
     "account_transcript_archives", "account_transcript_imports", "account_transcript_shares", "account_transcript_usage", "account_users",
     "calendar_oauth_states", "calendar_protection", "calendar_provider_grants", "calendar_sync_blocks", "calendar_sync_intents", "calendar_watches",
     "context_correction_rules", "context_mutation_audit",
+    "imba_console_execution_reports", "imba_console_project_links", "imba_console_work_orders",
     "imba_context_revisions", "imba_direct_transcription_usage", "imba_project_auto_share", "imba_project_invitations", "imba_project_memberships", "imba_publications",
     "imba_source_bindings", "imba_source_evidence", "imba_sync_outbox", "imba_sync_tombstones", "imba_whatsapp_findings",
     "mcp_oauth_codes", "mcp_oauth_grants", "mcp_oauth_requests", "mcp_oauth_tokens",
-    "meeting_speaker_bindings", "meeting_topic_segments",
+    "meeting_findings", "meeting_speaker_bindings", "meeting_topic_segments",
     "project_decisions", "project_email_digests", "project_ideas", "project_insights", "project_living_context", "project_repositories", "project_tasks",
   ]);
   const keys = [...env.ACCOUNT_AUDIO.objects.keys()];

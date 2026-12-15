@@ -12,10 +12,15 @@ const meetingTables = ["account_transcript_shares", "account_meeting_photos",
   "imba_source_bindings", "imba_project_invitations", "imba_project_memberships",
   "project_insights", "project_repositories", "project_ideas", "project_email_digests",
   "context_correction_rules", "context_mutation_audit", "project_living_context",
-  "project_decisions", "project_tasks", "meeting_topic_segments", "meeting_speaker_bindings",
+  "project_decisions", "project_tasks", "meeting_findings", "meeting_topic_segments", "meeting_speaker_bindings",
   "account_person_project_roles", "account_people", "account_project_cards", "account_organizations",
   "account_meeting_projects", "account_project_state",
   "account_projects", "account_meeting_mutations", "account_meeting_details", "account_google_event_refs", "account_google_bookings", "account_meetings"];
+const optionalBridgeTables = [
+  "imba_console_execution_reports",
+  "imba_console_work_orders",
+  "imba_console_project_links",
+];
 const identityTables = ["account_display_names", "mcp_oauth_tokens", "mcp_oauth_codes", "mcp_oauth_grants", "account_agent_tokens", "account_sessions", "account_identities", "account_emails", "account_calendar_versions", "account_users"];
 const blobs = "SELECT blob_id FROM account_recordings WHERE user_id=?";
 const pending = `SELECT challenge_id FROM account_auth_challenges
@@ -50,6 +55,11 @@ export async function deleteAccount(request, env, userId) {
     }, prep.status ?? 409);
   }
   const sql = (text, ...values) => db.prepare(text).bind(...values);
+  const existingBridgeRows = await db.prepare(
+    `SELECT name FROM sqlite_master WHERE type='table' AND name IN (${optionalBridgeTables.map(() => "?").join(",")})`
+  ).bind(...optionalBridgeTables).all();
+  const existingBridgeSet = new Set((existingBridgeRows?.results ?? []).map(r => r.name));
+  const activeBridgeTables = optionalBridgeTables.filter(t => existingBridgeSet.has(t));
   await db.batch([
     // Re-link any shared project with surviving co-admins BEFORE personal rows are deleted,
     // so creator departure never destroys team memberships, publications, revisions, or sync state.
@@ -73,6 +83,7 @@ export async function deleteAccount(request, env, userId) {
     sql("DELETE FROM imba_meeting_visibility WHERE owner_user_id=?", userId),
     // ADR 0012 revision 4: what this person shared with their projects, summaries included.
     sql("DELETE FROM imba_shared_meetings WHERE owner_user_id=?", userId),
+    ...activeBridgeTables.map(table => sql(`DELETE FROM ${table} WHERE user_id=?`, userId)),
     ...meetingTables.map(table => sql(`DELETE FROM ${table} WHERE user_id=?`, userId)),
     sql("UPDATE imba_project_invitations SET consumed_by_user_id=NULL WHERE consumed_by_user_id=?", userId),
     // ADR 0013 item 2: invitations other people addressed to this account's addresses hold those
