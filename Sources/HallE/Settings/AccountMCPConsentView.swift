@@ -371,10 +371,10 @@ struct MCPConsentCard: View {
             case .decided(let clientName, let approved):
                 if approved {
                     header("checkmark.circle.fill",
-                           PublicUICopy.text("Connected", "Conectado"))
+                           PublicUICopy.text("Access approved", "Acceso autorizado"))
                     Text(verbatim: PublicUICopy.text(
-                        "Connected. You can return to \(clientName).",
-                        "Conectado. Ya puedes volver a \(clientName)."
+                        "Return to \(clientName).",
+                        "Ya puedes volver a \(clientName)."
                     ))
                     .foregroundStyle(Grafito.muted)
                     .fixedSize(horizontal: false, vertical: true)

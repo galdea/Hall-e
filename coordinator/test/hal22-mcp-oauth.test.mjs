@@ -327,6 +327,33 @@ test("HAL-22: 1-step consent for Codex, Claude, Antigravity + DCR, refresh rotat
   assert.equal(meetingsPayload.meetings.length, 1);
   assert.equal((await callWorker(`${apiPrefix}/meetings`, { token: codex2Tok.access_token })).status, 401);
 
+  // A rejected call is not a usable connection. A date-bounded calendar
+  // query succeeds with only the client's own context:read credential.
+  const failed = await callWorker("/mcp", {
+    method: "POST", token: agTok.access_token,
+    body: { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "unknown" } },
+  });
+  assert.ok(failed.body.error);
+  for (const [since, until, count] of [
+    ["2026-12-10", "2026-12-11", 1],
+    ["2026-12-10T10:30:00Z", "2026-12-10T11:30:00Z", 1],
+    ["2026-12-10T11:00:00Z", "2026-12-12", 0],
+  ]) {
+    const calendar = await callWorker("/mcp", {
+      method: "POST", token: claudeTok.access_token,
+      body: { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "list_meetings", arguments: { since, until, calendarOnly: true } } },
+    });
+    const {meetings} = JSON.parse(calendar.body.result.content[0].text);
+    assert.equal(meetings.length, count);
+    if (count) assert.deepEqual(Object.keys(meetings[0]).sort(), ["endAt", "startAt", "title"]);
+  }
+
+  const tooBroad = await callWorker("/mcp", {
+    method: "POST", token: agTok.access_token,
+    body: { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "list_meetings", arguments: { calendarOnly: true } } },
+  });
+  assert.equal(tooBroad.body.result.isError, true);
+
   // List grants: Codex, Claude, and Antigravity appear with no secrets leaked.
   const listed = await callWorker(`${apiPrefix}/mcp-clients`, { token: user.token });
   assert.equal(listed.status, 200);
@@ -334,6 +361,8 @@ test("HAL-22: 1-step consent for Codex, Claude, Antigravity + DCR, refresh rotat
   assert.deepEqual(listed.body.clients.map(c => c.kind).sort(), ["antigravity", "codex", "claude"].sort());
   const codexGrant = listed.body.clients.find(c => c.kind === "codex");
   assert.ok(codexGrant.lastUsedAt > 0);
+  assert.equal(codexGrant.activeUseAt, codexGrant.lastUsedAt);
+  assert.equal(listed.body.clients.find(c => c.kind === "antigravity").activeUseAt, null);
   assert.equal(JSON.stringify(listed.body).includes("halle_oauth_"), false);
 
   // Refresh rotation for Claude works, and old access token is revoked.
@@ -364,6 +393,8 @@ test("HAL-22: 1-step consent for Codex, Claude, Antigravity + DCR, refresh rotat
     token: user.token,
   });
   assert.equal(delCodex.status, 204);
+  const afterRevoke = await callWorker(apiPrefix + "/mcp-clients", { token: user.token });
+  assert.equal(afterRevoke.body.clients.find(c => c.kind === "codex").activeUseAt, null);
   assert.equal((await callWorker("/mcp", {
     method: "POST",
     token: codex2Tok.access_token,
@@ -543,4 +574,26 @@ test("HAL-22: HTML consent page, poll 302 redirect, auto-reuse redirect, and RFC
     token: tokens.body.access_token,
     body: { jsonrpc: "2.0", id: 99, method: "ping" },
   })).status, 401);
+});
+
+test("Two registrations with the same display name require independent consent and revocation", async t => {
+  const { callWorker, login, authorizeViaConsent } = oauthFixture(t);
+  const user = await login("independent@example.test");
+  const redirectUri = "https://antigravity.google/oauth-callback";
+  for (let i = 0; i < 2; i++) {
+    const registration = await callWorker("/oauth/register", {
+      method: "POST", body: { client_name: "Google Antigravity", redirect_uris: [redirectUri] },
+    });
+    assert.equal(registration.status, 201);
+    const result = await authorizeViaConsent({
+      sessionToken: user.token, clientId: registration.body.client_id, redirectUri,
+    });
+    assert.equal(result.inspect.alreadyGranted, false);
+  }
+  const list = async () => (await callWorker(apiPrefix + "/mcp-clients", {token: user.token})).body.clients;
+  const clients = await list();
+  assert.equal(clients.length, 2);
+  assert.notEqual(clients[0].clientId, clients[1].clientId);
+  await callWorker(apiPrefix + "/mcp-clients/" + clients[0].grantId, {method: "DELETE", token: user.token});
+  assert.deepEqual((await list()).filter(c => !c.revokedAt).map(c => c.clientId), [clients[1].clientId]);
 });

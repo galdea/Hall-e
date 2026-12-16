@@ -294,19 +294,19 @@ async function parseFormOrJson(request, maxBytes = 16_384) {
   }
 }
 
-async function findActiveGrant(db, userId, kind, scopes) {
+async function findActiveGrant(db, userId, clientId, scopes) {
   const scopesJson = JSON.stringify([...scopes].sort());
   return db.prepare(`
     SELECT grant_id, client_id, client_name, kind, scopes_json, created_at, last_used_at
     FROM mcp_oauth_grants
-    WHERE user_id=? AND kind=? AND scopes_json=? AND revoked_at IS NULL
+    WHERE user_id=? AND client_id=? AND scopes_json=? AND revoked_at IS NULL
     ORDER BY created_at DESC LIMIT 1
-  `).bind(userId, kind, scopesJson).first();
+  `).bind(userId, clientId, scopesJson).first();
 }
 
 async function findOrCreateGrant(db, { userId, client, scopes, sessionId = null, now = Date.now() }) {
   const sortedScopes = [...scopes].sort();
-  const existing = await findActiveGrant(db, userId, client.kind, sortedScopes);
+  const existing = await findActiveGrant(db, userId, client.clientId, sortedScopes);
   if (existing) return existing.grant_id;
   const grantId = crypto.randomUUID();
   await db.prepare(`
@@ -460,11 +460,11 @@ async function handleAuthorizeGet(request, env) {
   await env.ACCOUNT_DB.prepare("DELETE FROM mcp_oauth_requests WHERE expires_at <= ?").bind(now).run();
 
   // If the caller already holds a valid Imba-Context session bearer, reuse active grant immediately
-  // if one exists for (userId, kind, same scopes).
+  // if one exists for (userId, clientId, same scopes).
   if (request.headers.has("Authorization")) {
     const session = await authenticate(request, env);
     if (!session) return oauthError("access_denied", "Invalid session bearer.", 401);
-    const activeGrant = await findActiveGrant(env.ACCOUNT_DB, session.userId, client.kind, scopes);
+    const activeGrant = await findActiveGrant(env.ACCOUNT_DB, session.userId, client.clientId, scopes);
     if (activeGrant) {
       const code = await issueAuthCode(env.ACCOUNT_DB, {
         grantId: activeGrant.grant_id,
@@ -901,7 +901,7 @@ export async function mcpConsentRoutes(request, env, session, requestId) {
     if (!row) return fail("consent_not_found", 404);
     if (row.status !== "pending" || row.expires_at <= now) return fail("consent_expired", 410);
     const scopes = JSON.parse(row.scopes_json || '["context:read"]');
-    const activeGrant = await findActiveGrant(db, session.userId, row.client_kind, scopes);
+    const activeGrant = await findActiveGrant(db, session.userId, row.client_id, scopes);
     return accountJSON({
       requestId: row.request_id,
       clientId: row.client_id,
@@ -933,11 +933,14 @@ export async function mcpClientRoutes(request, env, session, target) {
   if (target === undefined) {
     if (request.method !== "GET") return fail("method_not_allowed", 405);
     const { results } = await db.prepare(`
-      SELECT grant_id, client_id, client_name, kind, scopes_json, created_at, last_used_at, revoked_at
-      FROM mcp_oauth_grants
+      SELECT grant_id, client_id, client_name, kind, scopes_json, created_at, last_used_at, revoked_at,
+        (SELECT MAX(t.last_used_at) FROM mcp_oauth_tokens t
+         WHERE t.user_id=g.user_id AND t.grant_id=g.grant_id AND t.client_id=g.client_id
+         AND t.revoked_at IS NULL AND t.expires_at>?) AS active_use
+      FROM mcp_oauth_grants g
       WHERE user_id=?
       ORDER BY created_at ASC, grant_id ASC
-    `).bind(session.userId).all();
+    `).bind(now, session.userId).all();
     return accountJSON({
       clients: results.map(row => ({
         grantId: row.grant_id,
@@ -947,6 +950,7 @@ export async function mcpClientRoutes(request, env, session, target) {
         scopes: JSON.parse(row.scopes_json || '["context:read"]'),
         createdAt: row.created_at,
         lastUsedAt: row.last_used_at ?? null,
+        activeUseAt: row.active_use ?? null,
         revokedAt: row.revoked_at ?? null,
       })),
     });

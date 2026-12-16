@@ -485,6 +485,8 @@ struct PopoverRootView: View {
                 // directly against opaque `Grafito.background`.
                 .mask(ScrollEdgeFade())
             Rectangle().fill(Grafito.divider).frame(height: 1)
+            MCPClientStrip(placement: .calendar)
+                .padding(.horizontal, 14).padding(.top, 7)
             footer
         }
         .frame(width: 460, height: 620)

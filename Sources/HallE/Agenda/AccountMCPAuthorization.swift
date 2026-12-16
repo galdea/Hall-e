@@ -36,8 +36,8 @@ enum AccountMCPScope {
     }
 
     static var explanation: String {
-        PublicUICopy.text("Read-only access to your meetings, projects, and transcripts.",
-                          "Acceso de solo lectura a tus reuniones, proyectos y transcripciones.")
+        PublicUICopy.text("Read-only access to your calendar meetings, transcripts and permitted projects.",
+                          "Solo lectura de tus reuniones del calendario, transcripciones y proyectos permitidos.")
     }
 
     static var detailExplanation: String {
@@ -90,19 +90,20 @@ struct AccountMCPClientGrant: Equatable, Identifiable, Decodable {
     let scopes: [String]
     let createdAt: Date?
     let lastUsedAt: Date?
+    let activeUseAt: Date?
     let revokedAt: Date?
 
     var id: String { grantId }
     var isActive: Bool { revokedAt == nil }
 
     init(grantId: String, clientId: String = "", clientName: String = "", kind: AccountMCPClientKind,
-         scopes: [String] = [AccountMCPScope.contextRead], createdAt: Date? = nil, lastUsedAt: Date? = nil, revokedAt: Date? = nil) {
+         scopes: [String] = [AccountMCPScope.contextRead], createdAt: Date? = nil, lastUsedAt: Date? = nil, activeUseAt: Date? = nil, revokedAt: Date? = nil) {
         self.grantId = grantId; self.clientId = clientId; self.clientName = clientName; self.kind = kind
-        self.scopes = scopes; self.createdAt = createdAt; self.lastUsedAt = lastUsedAt; self.revokedAt = revokedAt
+        self.scopes = scopes; self.createdAt = createdAt; self.lastUsedAt = lastUsedAt; self.activeUseAt = activeUseAt; self.revokedAt = revokedAt
     }
 
     init(from decoder: Decoder) throws {
-        enum Keys: String, CodingKey { case grantId, clientId, clientName, kind, scopes, createdAt, lastUsedAt, revokedAt }
+        enum Keys: String, CodingKey { case grantId, clientId, clientName, kind, scopes, createdAt, lastUsedAt, activeUseAt, revokedAt }
         let c = try decoder.container(keyedBy: Keys.self)
         grantId = try c.decode(String.self, forKey: .grantId)
         clientId = (try? c.decodeIfPresent(String.self, forKey: .clientId)) ?? ""
@@ -110,6 +111,7 @@ struct AccountMCPClientGrant: Equatable, Identifiable, Decodable {
         kind = AccountMCPClientKind(wire: try? c.decodeIfPresent(String.self, forKey: .kind))
         scopes = (try? c.decodeIfPresent([String].self, forKey: .scopes)) ?? []
         createdAt = accountDate(c, .createdAt)
+        activeUseAt = accountDate(c, .activeUseAt)
         lastUsedAt = accountDate(c, .lastUsedAt)
         revokedAt = accountDate(c, .revokedAt)
     }
@@ -307,165 +309,8 @@ enum AccountMCPOAuthSetup {
         claudeArguments(origin: origin).map { (["claude"] + $0).joined(separator: " ") }
     }
 
-    static let codexLoginArguments = ["mcp", "login", serverName]
-    static var codexLoginCommand: String { (["codex"] + codexLoginArguments).joined(separator: " ") }
+    static let codexLoginArguments = ["mcp", "login", serverName, "--scopes", AccountMCPScope.contextRead]
 
-    /// Replaces any `[mcp_servers.Imba-Context]` table (and its sub-tables,
-    /// such as a legacy static `http_headers` bearer) with a URL-only table.
-    /// Every other line is kept byte for byte.
-    static func codexConfig(merging existing: String?, origin: URL) -> String? {
-        guard let url = endpoint(origin: origin) else { return nil }
-        let headers = ["[mcp_servers.\(serverName)]", "[mcp_servers.\"\(serverName)\"]"]
-        let subPrefixes = ["[mcp_servers.\(serverName).", "[mcp_servers.\"\(serverName)\"."]
-        var kept: [String] = []
-        var skipping = false
-        for line in (existing ?? "").components(separatedBy: "\n") {
-            let t = line.trimmingCharacters(in: .whitespaces)
-            if t.hasPrefix("[") {
-                let header = t.components(separatedBy: "#")[0].trimmingCharacters(in: .whitespaces)
-                skipping = headers.contains(header) || subPrefixes.contains { header.hasPrefix($0) }
-            }
-            if !skipping { kept.append(line) }
-        }
-        while let last = kept.last, last.trimmingCharacters(in: .whitespaces).isEmpty { kept.removeLast() }
-        let block = "[mcp_servers.\(serverName)]\nurl = \"\(url)\"\n"
-        return kept.isEmpty ? block : kept.joined(separator: "\n") + "\n\n" + block
-    }
-
-    enum MergeError: Error, Equatable { case unreadableExistingConfig }
-
-    /// Sets `mcpServers.Imba-Context = {serverUrl}` and keeps every other
-    /// server. A file that is not a JSON object is left alone rather than
-    /// overwritten: it is somebody's configuration.
-    static func antigravityConfig(merging existing: Data?, origin: URL) throws -> Data? {
-        guard let url = endpoint(origin: origin) else { return nil }
-        var root: [String: Any] = [:]
-        if let existing, !existing.allSatisfy({ [0x20, 0x0a, 0x0d, 0x09].contains($0) }) {
-            guard let object = try? JSONSerialization.jsonObject(with: existing) as? [String: Any] else {
-                throw MergeError.unreadableExistingConfig
-            }
-            root = object
-        }
-        var servers = root["mcpServers"] as? [String: Any] ?? [:]
-        servers[serverName] = ["serverUrl": url]
-        root["mcpServers"] = servers
-        return try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
-    }
-}
-
-// MARK: - Connecting a client
-
-/// Writes one client's entry after the person pressed "Conectar". File and
-/// process access are injected so tests never touch a real home directory.
-struct AccountMCPConnector {
-    enum Outcome: Equatable {
-        /// Config written; the client asks for authorization on first use (or the login was started).
-        case configured(nextStep: String)
-        /// The Mac could not write it (sandbox, missing CLI): this text is for the person to run.
-        case manual(command: String, nextStep: String)
-    }
-
-    enum Failure: Error, Equatable { case unsafeOrigin, unreadableConfig(String), writeFailed(String), commandFailed(String) }
-
-    var home: URL
-    var sandboxed: Bool
-    var readFile: (URL) -> Data?
-    var writeFile: (Data, URL) throws -> Void
-    /// Runs an executable with arguments and returns its exit status.
-    var run: (String, [String]) async -> Int32
-    /// Starts a long-running process (the Codex login waits for the browser) without waiting.
-    var launch: (String, [String]) -> Void
-
-    static func live() -> AccountMCPConnector {
-        AccountMCPConnector(
-            home: FileManager.default.homeDirectoryForCurrentUser,
-            sandboxed: ProcessInfo.processInfo.environment["APP_SANDBOX_CONTAINER_ID"] != nil,
-            readFile: { try? Data(contentsOf: $0) },
-            writeFile: { data, url in
-                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try data.write(to: url, options: .atomic)
-            },
-            run: { path, arguments in
-                await withCheckedContinuation { continuation in
-                    let process = Process()
-                    process.executableURL = URL(fileURLWithPath: path)
-                    process.arguments = arguments
-                    process.standardOutput = FileHandle.nullDevice
-                    process.standardError = FileHandle.nullDevice
-                    process.terminationHandler = { continuation.resume(returning: $0.terminationStatus) }
-                    do { try process.run() } catch { continuation.resume(returning: -1) }
-                }
-            },
-            launch: { path, arguments in
-                let process = Process()
-                process.executableURL = URL(fileURLWithPath: path)
-                process.arguments = arguments
-                process.standardOutput = FileHandle.nullDevice
-                process.standardError = FileHandle.nullDevice
-                try? process.run()
-            })
-    }
-
-    /// A CLI the Mac may run: a real command-line binary, never the GUI
-    /// executable inside an .app bundle.
-    static func runnableCLI(_ path: String?) -> String? {
-        guard let path, path.hasPrefix("/"), !path.contains(".app/") else { return nil }
-        return path
-    }
-
-    func connect(_ kind: AccountMCPClientKind, origin: URL, executablePath: String?) async throws -> Outcome {
-        guard AccountMCPOAuthSetup.endpoint(origin: origin) != nil else { throw Failure.unsafeOrigin }
-        switch kind {
-        case .antigravity:
-            let file = home.appendingPathComponent(".gemini/config/mcp_config.json")
-            let next = PublicUICopy.text("Open Antigravity. The first time it uses Imba Context it asks you to authorize it.",
-                                         "Abre Antigravity. La primera vez que use Imba Context te pedirá autorizarlo.")
-            let data: Data?
-            do { data = try AccountMCPOAuthSetup.antigravityConfig(merging: readFile(file), origin: origin) }
-            catch { throw Failure.unreadableConfig(file.path) }
-            guard let data else { throw Failure.unsafeOrigin }
-            if sandboxed { return .manual(command: String(decoding: data, as: UTF8.self), nextStep: next) }
-            do { try writeFile(data, file) } catch { throw Failure.writeFailed(file.path) }
-            return .configured(nextStep: next)
-
-        case .codex:
-            let file = home.appendingPathComponent(".codex/config.toml")
-            let existing = readFile(file).map { String(decoding: $0, as: UTF8.self) }
-            guard let merged = AccountMCPOAuthSetup.codexConfig(merging: existing, origin: origin) else { throw Failure.unsafeOrigin }
-            let next = PublicUICopy.text("Your browser opens to authorize Codex. If it doesn’t, run \(AccountMCPOAuthSetup.codexLoginCommand) in Terminal.",
-                                         "Se abrirá el navegador para autorizar Codex. Si no se abre, ejecuta \(AccountMCPOAuthSetup.codexLoginCommand) en Terminal.")
-            if sandboxed {
-                return .manual(command: AccountMCPOAuthSetup.codexLoginCommand,
-                               nextStep: PublicUICopy.text("Add Imba Context to ~/.codex/config.toml, then run this in Terminal.",
-                                                           "Agrega Imba Context a ~/.codex/config.toml y ejecuta esto en Terminal."))
-            }
-            do { try writeFile(Data(merged.utf8), file) } catch { throw Failure.writeFailed(file.path) }
-            guard let cli = Self.runnableCLI(executablePath) else {
-                return .manual(command: AccountMCPOAuthSetup.codexLoginCommand,
-                               nextStep: PublicUICopy.text("Run this in Terminal to authorize Codex.",
-                                                           "Ejecuta esto en Terminal para autorizar Codex."))
-            }
-            launch(cli, AccountMCPOAuthSetup.codexLoginArguments)
-            return .configured(nextStep: next)
-
-        case .claude:
-            guard let arguments = AccountMCPOAuthSetup.claudeArguments(origin: origin),
-                  let command = AccountMCPOAuthSetup.claudeCommand(origin: origin) else { throw Failure.unsafeOrigin }
-            let next = PublicUICopy.text("In Claude Code, type /mcp, choose Imba-Context and press Authenticate.",
-                                         "En Claude Code, escribe /mcp, elige Imba-Context y pulsa Authenticate.")
-            guard !sandboxed, let cli = Self.runnableCLI(executablePath) else {
-                return .manual(command: command, nextStep: next)
-            }
-            // A legacy entry with a static bearer header would shadow OAuth; replace it.
-            _ = await run(cli, ["mcp", "remove", "--scope", "user", AccountMCPOAuthSetup.serverName])
-            let status = await run(cli, arguments)
-            guard status == 0 else { return .manual(command: command, nextStep: next) }
-            return .configured(nextStep: next)
-
-        case .other:
-            throw Failure.unsafeOrigin
-        }
-    }
 }
 
 // MARK: - Account routes
@@ -477,10 +322,8 @@ extension AccountMCPConnector.Failure: LocalizedError {
             return PublicUICopy.text("This account’s address can’t be written into an AI tool’s settings safely.",
                                      "La dirección de esta cuenta no se puede escribir de forma segura en la configuración de la herramienta.")
         case .unreadableConfig(let path):
-            return PublicUICopy.text("\(path) isn’t valid JSON, so Imba Context left it untouched. Fix it or add the entry by hand.",
-                                     "\(path) no es JSON válido, así que Imba Context no lo modificó. Corrígelo o agrega la entrada a mano.")
-        case .writeFailed(let path):
-            return PublicUICopy.text("Imba Context couldn’t write \(path).", "Imba Context no pudo escribir \(path).")
+            return PublicUICopy.text("Check ~/\(path) in the client. An existing or unreadable configuration was left intact.",
+                                     "Revisa ~/\(path) en el cliente. Se conservó la configuración existente o ilegible.")
         case .commandFailed(let command):
             return PublicUICopy.text("\(command) didn’t finish.", "\(command) no terminó.")
         }

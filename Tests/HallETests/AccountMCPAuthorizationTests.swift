@@ -174,87 +174,73 @@ struct AccountMCPAuthorizationTests {
 
     // MARK: - Secretless client configuration (Codex, Claude, Antigravity)
 
-    @Test func secretlessConfigsStripLegacyBearersAndPreserveOtherServers() throws {
-        // Claude Code command has no Authorization header or token.
-        let claude = try #require(AccountMCPOAuthSetup.claudeCommand(origin: origin))
-        #expect(claude == "claude mcp add --transport http --scope user Imba-Context https://mcp-oauth.example.invalid/mcp")
-        #expect(!claude.contains("Bearer") && !claude.contains("halle_at_"))
-
-        // Codex merges into config.toml, removing legacy http_headers bearer while keeping other servers.
-        let existingToml = """
-        [mcp_servers.other]
-        url = "https://other.invalid/mcp"
-
-        [mcp_servers.Imba-Context]
-        url = "https://old.invalid/mcp"
-        http_headers = { "Authorization" = "Bearer halle_at_secret" }
-        """
-        let mergedToml = try #require(AccountMCPOAuthSetup.codexConfig(merging: existingToml, origin: origin))
-        #expect(mergedToml.contains("[mcp_servers.other]"))
-        #expect(mergedToml.contains("url = \"https://mcp-oauth.example.invalid/mcp\""))
-        #expect(!mergedToml.contains("halle_at_secret"))
-        #expect(!mergedToml.contains("http_headers"))
-
-        // Antigravity merges into mcp_config.json without headers and refuses malformed JSON.
-        let existingJSON = Data(#"{"mcpServers":{"other":{"serverUrl":"https://other.invalid/mcp"},"Imba-Context":{"serverUrl":"https://old.invalid/mcp","headers":{"Authorization":"Bearer halle_at_secret"}}}}"#.utf8)
-        let mergedData = try #require(try AccountMCPOAuthSetup.antigravityConfig(merging: existingJSON, origin: origin))
-        let parsed = try JSONSerialization.jsonObject(with: mergedData) as? [String: Any]
-        let servers = try #require(parsed?["mcpServers"] as? [String: Any])
-        #expect((servers["other"] as? [String: Any])?["serverUrl"] as? String == "https://other.invalid/mcp")
-        let imba = try #require(servers["Imba-Context"] as? [String: Any])
-        #expect(imba["serverUrl"] as? String == "https://mcp-oauth.example.invalid/mcp")
-        #expect(imba["headers"] == nil)
-
-        #expect(throws: AccountMCPOAuthSetup.MergeError.unreadableExistingConfig) {
-            _ = try AccountMCPOAuthSetup.antigravityConfig(merging: Data("{not json".utf8), origin: origin)
+    @Test func automaticRegistrationUsesOfficialCommandsAndPreservesExistingEntries() async throws {
+        let endpoint = "https://mcp-oauth.example.invalid/mcp"
+        var commands: [[String]] = []
+        var data: Data?
+        var connector = AccountMCPConnector(
+            home: URL(fileURLWithPath: "/tmp/synthetic-home"), sandboxed: false,
+            readFile: { _ in data },
+            run: { path, args in commands.append([path] + args); return 0 })
+        for kind in AccountMCPClientKind.connectable {
+            _ = try await connector.connect(kind, origin: origin, executablePath: "/bin/" + kind.command)
         }
+        #expect(commands == [
+            ["/bin/codex", "mcp", "add", "Imba-Context", "--url", endpoint],
+            ["/bin/claude", "mcp", "add", "--transport", "http", "--scope", "user", "Imba-Context", endpoint],
+            ["/bin/agy", "mcp", "add", "Imba-Context", endpoint],
+        ])
+        data = Data(#"{"mcpServers":{"Imba-Context":{"serverUrl":"https://mcp-oauth.example.invalid/mcp"}}}"#.utf8)
+        _ = try await connector.connect(.antigravity, origin: origin, executablePath: "/bin/agy")
+        #expect(commands.count == 3)
+        for existing in ["{", #"{"mcpServers":[]}"#, #"{"mcpServers":{"Imba-Context":{"headers":{"Authorization":"private"}}}}"#] {
+            data = Data(existing.utf8)
+            await #expect(throws: AccountMCPConnector.Failure.self) {
+                try await connector.connect(.antigravity, origin: origin, executablePath: "/bin/agy")
+            }
+        }
+        data = Data("[mcp_servers.Imba-Context]\nurl = \"\(endpoint)\"\n".utf8)
+        #expect(connector.registration(.codex, origin: origin) == .configured)
+        data?.append(Data("enabled = false".utf8))
+        #expect(connector.registration(.codex, origin: origin) == .conflict)
+        connector.sandboxed = true
+        let fallback = try await connector.connect(.codex, origin: origin, executablePath: "/bin/codex")
+        if case .manual(let command, _) = fallback {
+            #expect(command == "codex mcp add Imba-Context --url " + endpoint)
+        } else { Issue.record("Sandbox must use manual setup") }
+        #expect(commands.count == 3)
     }
 
-    @Test func connectorConfiguresCodexClaudeAndAntigravityWithoutSecrets() async throws {
-        var written: [URL: Data] = [:]
-        var ranCommands: [(String, [String])] = []
-        var launchedCommands: [(String, [String])] = []
-        let home = URL(fileURLWithPath: "/tmp/synthetic-home")
-
-        let connector = AccountMCPConnector(
-            home: home,
-            sandboxed: false,
-            readFile: { written[$0] },
-            writeFile: { data, url in written[url] = data },
-            run: { path, args in ranCommands.append((path, args)); return 0 },
-            launch: { path, args in launchedCommands.append((path, args)) }
-        )
-
-        // Codex: writes config.toml and launches `codex mcp login Imba-Context`.
-        let codexOutcome = try await connector.connect(.codex, origin: origin, executablePath: "/opt/homebrew/bin/codex")
-        if case .configured = codexOutcome {} else { Issue.record("Expected configured outcome for Codex") }
-        let toml = String(decoding: try #require(written[home.appendingPathComponent(".codex/config.toml")]), as: UTF8.self)
-        #expect(toml.contains("https://mcp-oauth.example.invalid/mcp"))
-        #expect(launchedCommands.last?.0 == "/opt/homebrew/bin/codex")
-        #expect(launchedCommands.last?.1 == ["mcp", "login", "Imba-Context"])
-
-        // Codex GUI .app path is never launched as a CLI; falls back to manual command.
-        let codexAppOutcome = try await connector.connect(.codex, origin: origin, executablePath: "/Applications/Codex.app/Contents/MacOS/Codex")
-        if case .manual(let cmd, _) = codexAppOutcome {
-            #expect(cmd == "codex mcp login Imba-Context")
-        } else {
-            Issue.record("Expected manual outcome when only .app path is present")
+    @Test func statusRequiresCurrentReadOnlyEvidenceAndNeverInfersAuthorizationFromInstallation() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let used = try JSONDecoder().decode(AccountMCPClientGrant.self, from: Data(
+            #"{"kind":"codex","clientId":"a","grantId":"g","scopes":["context:read"],"activeUseAt":1800000000000}"#.utf8))
+        func status(_ grants: [AccountMCPClientGrant]?, installed: Bool = true,
+                    local: MCPRegistration = .configured) -> MCPClientStatus {
+            .resolve(.codex, installed: installed, registration: local, grants: grants, now: now)
         }
+        #expect(status([used], installed: false) == .absent)
+        #expect(status([used], local: .missing) == .available)
+        #expect(status([used], local: .conflict) == .review)
+        #expect(status(nil) == .unverified)
+        #expect(status([]) == .needsConsent)
+        #expect(status([.init(grantId: "b", kind: .codex, lastUsedAt: now)]) == .unverified)
+        #expect(status([.init(grantId: "c", kind: .codex, activeUseAt: now.addingTimeInterval(-901))]) == .unverified)
+        #expect(status([.init(grantId: "d", kind: .codex, activeUseAt: now, revokedAt: now)]) == .needsConsent)
+        #expect(status([.init(grantId: "e", kind: .claude, activeUseAt: now)]) == .needsConsent)
+        #expect(status([used, used]) == .unverified)
+        #expect(status([used]) == .connected)
+    }
 
-        // Claude: removes legacy user entry then runs `claude mcp add --transport http --scope user ...`.
-        let claudeOutcome = try await connector.connect(.claude, origin: origin, executablePath: "/opt/homebrew/bin/claude")
-        if case .configured = claudeOutcome {} else { Issue.record("Expected configured outcome for Claude") }
-        #expect(ranCommands.count == 2)
-        #expect(ranCommands[0].1 == ["mcp", "remove", "--scope", "user", "Imba-Context"])
-        #expect(ranCommands[1].1 == ["mcp", "add", "--transport", "http", "--scope", "user", "Imba-Context", "https://mcp-oauth.example.invalid/mcp"])
-
-        // Antigravity: writes ~/.gemini/config/mcp_config.json without secrets.
-        let agOutcome = try await connector.connect(.antigravity, origin: origin, executablePath: "/Applications/Antigravity.app/Contents/MacOS/Antigravity")
-        if case .configured = agOutcome {} else { Issue.record("Expected configured outcome for Antigravity") }
-        let jsonData = try #require(written[home.appendingPathComponent(".gemini/config/mcp_config.json")])
-        let jsonText = String(decoding: jsonData, as: UTF8.self)
-        #expect(jsonText.contains("https://mcp-oauth.example.invalid/mcp"))
-        #expect(!jsonText.contains("Bearer"))
+    @Test @MainActor func onboardingSelectionIsOneShotAndNeverRunsWhileConnecting() {
+        let intent = MCPSetupIntent()
+        #expect(intent.take() == nil)
+        intent.selected = .codex
+        intent.busy = .antigravity
+        #expect(intent.take() == nil)
+        intent.busy = nil
+        #expect(intent.take() == .codex)
+        #expect(intent.take() == nil)
     }
 
     // MARK: - Consent flow (never auto-approves, account switch, expiry)

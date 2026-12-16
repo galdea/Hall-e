@@ -17,11 +17,7 @@ struct AccountAgentTokensSection: View {
     @State private var macName: String?
     @State private var tokens: [AccountAgentToken] = []
     @State private var mcpGrants: [AccountMCPClientGrant] = []
-    @State private var discoveredTools: [String: DiscoveredTool] = [:]
-    @State private var connectingKind: AccountMCPClientKind?
-    @State private var connectResult: (kind: AccountMCPClientKind, outcome: AccountMCPConnector.Outcome)?
     @State private var copiedEndpoint = false
-    @State private var copiedManualCommand = false
     @State private var created: AccountAgentTokenCreation?
     @State private var loading = false
     @State private var failure: String?
@@ -50,18 +46,12 @@ struct AccountAgentTokensSection: View {
                 tokens = []
                 mcpGrants = []
                 created = nil
-                connectResult = nil
                 copied = nil
                 copiedEndpoint = false
-                copiedManualCommand = false
                 failure = nil
-                if macName == nil || discoveredTools.isEmpty {
-                    let discovered = await Task.detached {
-                        (Self.computerName(), Dictionary(uniqueKeysWithValues: LocalCLIDiscovery().discover().map { ($0.toolId, $0) }))
-                    }.value
-                    macName = discovered.0
-                    discoveredTools = discovered.1
-                    if label.isEmpty { label = AccountAgendaModel.defaultAgentTokenLabel(macName: discovered.0) }
+                if macName == nil {
+                    macName = await Task.detached { Self.computerName() }.value
+                    if label.isEmpty { label = AccountAgendaModel.defaultAgentTokenLabel(macName: macName) }
                 }
                 await reload()
             }
@@ -100,8 +90,8 @@ struct AccountAgentTokensSection: View {
     // MARK: - HAL-22 OAuth section
 
     @ViewBuilder private func oauthSection(account: AccountConnection) -> some View {
-        Text(t("Connect Codex, Claude, or Antigravity with one-step sign-in (read-only). You can revoke any tool at any time.",
-               "Conecta Codex, Claude o Antigravity en un paso (solo lectura). Puedes revocar cada herramienta cuando quieras."))
+        Text(t("Connect a tool to read your calendar and project context. You can revoke it at any time.",
+               "Conecta una herramienta para consultar tu calendario y el contexto de tus proyectos. Puedes revocarla cuando quieras."))
             .font(.callout).foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
 
@@ -113,13 +103,7 @@ struct AccountAgentTokensSection: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
 
-        ForEach(AccountMCPClientKind.connectable) { kind in
-            clientSetupRow(kind: kind, origin: account.origin)
-        }
-
-        if let result = connectResult {
-            connectOutcomeView(result.kind, outcome: result.outcome)
-        }
+        MCPClientStrip(placement: .settings)
 
         if let endpoint = AccountMCPOAuthSetup.endpoint(origin: account.origin) {
             HStack {
@@ -141,7 +125,7 @@ struct AccountAgentTokensSection: View {
         if loading {
             ProgressView().controlSize(.small)
         } else if activeGrants.isEmpty {
-            Text(t("No AI tool is connected.", "No hay ninguna herramienta de IA conectada."))
+            Text(t("No active authorizations.", "No hay autorizaciones activas."))
                 .foregroundStyle(.secondary)
         } else {
             ForEach(activeGrants) { grant in grantRow(grant) }
@@ -154,78 +138,12 @@ struct AccountAgentTokensSection: View {
         }
     }
 
-    @ViewBuilder private func clientSetupRow(kind: AccountMCPClientKind, origin: URL) -> some View {
-        let detected = kind.discoveryId.flatMap { discoveredTools[$0] }?.state == .detected
-        let existingGrant = activeGrants.first { $0.kind == kind && $0.scopes.contains(AccountMCPScope.contextRead) }
-        HStack(alignment: .firstTextBaseline) {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(kind.title).font(.headline)
-                    if existingGrant != nil {
-                        Text(t("Authorized", "Autorizado"))
-                            .font(.caption2.weight(.medium))
-                            .padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(.green.opacity(0.15), in: Capsule())
-                            .foregroundStyle(HalleUI.successText)
-                    } else if detected {
-                        Text(t("Installed · no access yet", "Instalado · sin acceso aún"))
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    } else {
-                        Text(t("Not detected", "No detectado"))
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                if existingGrant != nil {
-                    Text(t("Uses your active read-only authorization on \(model.ownerLabel).",
-                           "Reutiliza tu autorización activa de solo lectura en \(model.ownerLabel)."))
-                        .font(.caption).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            Spacer()
-            if connectingKind == kind {
-                ProgressView().controlSize(.small)
-            } else {
-                Button(existingGrant != nil ? t("Reconnect", "Reconfigurar") : t("Connect", "Conectar")) {
-                    connectClient(kind, origin: origin)
-                }
-                .disabled(model.busy || connectingKind != nil)
-                .accessibilityIdentifier("mcpOAuth.connect.\(kind.rawValue)")
-            }
-        }
-    }
-
-    @ViewBuilder private func connectOutcomeView(_ kind: AccountMCPClientKind, outcome: AccountMCPConnector.Outcome) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            switch outcome {
-            case .configured(let nextStep):
-                Text(t("\(kind.title) configured", "\(kind.title) configurado")).font(.subheadline.weight(.medium))
-                Text(nextStep).font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            case .manual(let command, let nextStep):
-                Text(t("Finish connecting \(kind.title)", "Termina de conectar \(kind.title)")).font(.subheadline.weight(.medium))
-                Text(nextStep).font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Text(command).font(.caption.monospaced()).textSelection(.enabled)
-                    .padding(6).background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
-                Button(copiedManualCommand ? t("Copied", "Copiado") : t("Copy setup", "Copiar configuración")) {
-                    copyToClipboard(command)
-                    copiedManualCommand = true
-                }
-                .controlSize(.small)
-            }
-        }
-        .padding(.vertical, 4)
-    }
-
     @ViewBuilder private func grantRow(_ grant: AccountMCPClientGrant) -> some View {
         HStack(alignment: .firstTextBaseline) {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(grant.displayName)
-                    Text(t("Read-only", "Solo lectura"))
+                    Text(AccountMCPScope.isExplainable(grant.scopes) ? t("Read-only", "Solo lectura") : grant.scopes.joined(separator: ", "))
                         .font(.caption2)
                         .padding(.horizontal, 6).padding(.vertical, 2)
                         .background(.secondary.opacity(0.15), in: Capsule())
@@ -267,7 +185,7 @@ struct AccountAgentTokensSection: View {
         if loading {
             ProgressView().controlSize(.small)
         } else if active.isEmpty {
-            Text(t("No AI tool is connected.", "No hay ninguna herramienta de IA conectada."))
+            Text(t("No active authorizations.", "No hay autorizaciones activas."))
                 .foregroundStyle(.secondary)
         } else {
             ForEach(active) { token in row(token) }
@@ -348,7 +266,7 @@ struct AccountAgentTokensSection: View {
         return t("Last used: \(stamp)", "Último uso: \(stamp)")
     }
 
-    private static func computerName() -> String? {
+    nonisolated private static func computerName() -> String? {
         SCDynamicStoreCopyComputerName(nil, nil) as String?
     }
 
@@ -361,25 +279,6 @@ struct AccountAgentTokensSection: View {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
         copied = nil
-        copiedManualCommand = false
-    }
-
-    private func connectClient(_ kind: AccountMCPClientKind, origin: URL) {
-        connectingKind = kind
-        copiedManualCommand = false
-        failure = nil
-        let executablePath = kind.discoveryId.flatMap { discoveredTools[$0]?.executablePath }
-        let transport = model.contextTransportSession
-        Task {
-            defer { connectingKind = nil }
-            do {
-                _ = try await MCPOAuthMetadata.discover(origin: origin, session: transport)
-                let outcome = try await AccountMCPConnector.live().connect(kind, origin: origin, executablePath: executablePath)
-                connectResult = (kind: kind, outcome: outcome)
-            } catch {
-                failure = error.localizedDescription
-            }
-        }
     }
 
     private func create() {
@@ -424,6 +323,7 @@ struct AccountAgentTokensSection: View {
                 do {
                     try await model.revokeMCPClientGrant(grantId: grant.grantId)
                     mcpGrants.removeAll { $0.grantId == grant.grantId }
+                    NotificationCenter.default.post(name: .mcpClientGrantsDidChange, object: nil)
                     failure = nil
                 } catch {
                     failure = error.localizedDescription
