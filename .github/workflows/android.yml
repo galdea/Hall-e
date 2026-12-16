@@ -1,0 +1,88 @@
+name: Test and package Android
+# Routine main pushes and PRs use local checks; dispatch-only workflow preserves Actions budget.
+on:
+  workflow_dispatch:
+    inputs:
+      build_aab:
+        description: Build signed Play Store AAB when ANDROID_KEYSTORE_BASE64 secret is configured
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hall-e-android-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      HALLE_ACCOUNT_ORIGIN: ${{ vars.HALLE_ACCOUNT_ORIGIN }}
+      ALLOW_PACKAGED_ACCOUNT_ORIGIN: ${{ vars.ALLOW_PACKAGED_ACCOUNT_ORIGIN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: android/mobile-ui/package-lock.json
+      - name: Build and test mobile-ui
+        working-directory: android/mobile-ui
+        run: |
+          npm ci
+          npm run build
+          npm test
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - name: Run Android Kotlin unit tests and debug APK build
+        working-directory: android
+        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug
+      - name: Prepare optional Play upload keystore
+        id: keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [[ -n "${KEYSTORE_B64:-}" && "${{ inputs.build_aab }}" == "true" ]]; then
+            echo "$KEYSTORE_B64" | base64 --decode > "${{ runner.temp }}/play-upload.jks"
+            echo "has_keystore=true" >> "$GITHUB_OUTPUT"
+            echo "path=${{ runner.temp }}/play-upload.jks" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_keystore=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build signed Play Store App Bundle (.aab)
+        if: steps.keystore.outputs.has_keystore == 'true'
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE: ${{ steps.keystore.outputs.path }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          ./gradlew --no-daemon :app:bundleRelease
+          cd app/build/outputs/bundle/release
+          sha256sum *.aab > app-release.aab.sha256
+      - name: Clean temporary keystore
+        if: always() && steps.keystore.outputs.has_keystore == 'true'
+        run: rm -f "${{ steps.keystore.outputs.path }}"
+      - uses: actions/upload-artifact@v4
+        if: steps.keystore.outputs.has_keystore == 'true'
+        with:
+          name: Imba-Context-Android-Play-AAB
+          path: |
+            android/app/build/outputs/bundle/release/*.aab
+            android/app/build/outputs/bundle/release/*.sha256
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: steps.keystore.outputs.has_keystore != 'true'
+        with:
+          name: Imba-Context-Android-Debug-APK
+          path: android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 7
