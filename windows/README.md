@@ -41,3 +41,15 @@ dotnet run --project windows/HallE.Windows.Tests/HallE.Windows.Tests.csproj -c R
 The package version defaults to `Directory.Build.props`. Packaging starts with a clean application payload so removed dependencies cannot leak into an update. The Windows workflow verifies storage, a self-contained installer, update/uninstall, the extracted portable ZIP, and the real WPF window in isolated temporary storage. Installation smoke checks run only on disposable GitHub-hosted Windows runners because installing and uninstalling the real product changes its installer registration. Startup checks never record sound or submit cloud jobs. Physical microphones, live-call synchronization, recognition accuracy, and paid cloud transcription still need an interactive Windows test. Checksums accompany each release artifact.
 
 Publishing a `win-vX.Y.Z` tag matching `Directory.Build.props` runs these checks and publishes a Windows prerelease only after they pass. Windows releases preserve the macOS latest release. Existing published assets are never overwritten; fixes receive a new version.
+
+## Microsoft Store (MSIX)
+
+For Microsoft Partner Center submissions, package the self-contained x64 build as an MSIX on Windows 10/11 with the Windows SDK (`makeappx.exe` and `signtool.exe`):
+
+```powershell
+$env:MSIX_PACKAGE_NAME = "YourPartnerCenterIdentityName"
+$env:MSIX_PUBLISHER = "CN=YOUR-PARTNER-CENTER-PUBLISHER-GUID"
+./windows/scripts/package-msix.ps1
+```
+
+This stages [AppxManifest.xml](msix/AppxManifest.xml), the Store tile PNG assets under `msix/Assets/`, and produces `windows/artifacts/release/Imba-Context-<version>-windows-x64.msix` (plus `.sha256`). Partner Center accepts unsigned MSIX packages signed by Microsoft during Store certification, or pass `MSIX_CERT_PFX` for local sideload testing.

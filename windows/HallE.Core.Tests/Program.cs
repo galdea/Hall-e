@@ -8,6 +8,7 @@ try
     OutlookAdapterChecks.Run(Check);
     AudioCapturePolicyChecks.Run(Check, store);
     AccountLabelChecks.Run(Check);
+    MsixManifestChecks.Run(Check);
     var busy = new BusySlot(DateTime.UnixEpoch, DateTime.UnixEpoch.AddMinutes(30));
     Check(BusySlot.Missing([busy, busy], [], []).SetEquals([busy]), "Deduplicate simultaneous sources");
     Check(!BusySlot.Missing([busy], [busy], []).Any() && !BusySlot.Missing([busy], [], [busy]).Any(), "No echo or duplicate");
