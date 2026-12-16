@@ -132,3 +132,33 @@ struct LLMEndpointConsentTests {
         #expect(config.hasValidHTTPBaseURL)
     }
 }
+
+extension LLMEndpointConsentTests {
+    @Test func mismatchedAdapterNeverConnectsOrRedirects() async {
+        var config = LLMProviderConfig(kind: .custom, baseURL: ProviderKind.anthropic.defaultBaseURL,
+                                       model: "gemini-2.5-flash", useAI: true)
+        let original = config
+        #expect(LLMProviderFactory.makeForTest(config: config, apiKey: "synthetic") is DisabledLLMProvider)
+        let provider = await LLMProviderFactory.makeAsync(config: config)
+        #expect(provider is DisabledLLMProvider)
+        #expect(config == original)
+        config.applyKindChange(to: .anthropic)
+        #expect(config.model == ProviderKind.anthropic.defaultModel)
+        #expect(!config.allowCloudTranscriptProcessing)
+        config.applyKindChange(to: .gemini)
+        #expect(config.adapterWarning == nil)
+    }
+
+    @Test func analysisHasIndependentStates() {
+        let tracker = ImbaBrainAnalysisTracker(fileURL: nil)
+        tracker.markInFlight(meetingId: "test")
+        #expect(tracker.state(for: "test") == .pending)
+        tracker.markFailed(meetingId: "test")
+        #expect(tracker.state(for: "test") == .failed)
+        #expect(!tracker.isAnalyzed(meetingId: "test"))
+        tracker.markAnalyzed(meetingId: "test", assignedProjects: [], pendingCount: 1, needsUserConfirmation: false)
+        #expect(tracker.state(for: "test") == .review)
+        tracker.markAnalyzed(meetingId: "test", assignedProjects: [], pendingCount: 0, needsUserConfirmation: false)
+        #expect(tracker.state(for: "test") == .ready)
+    }
+}

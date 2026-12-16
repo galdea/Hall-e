@@ -416,6 +416,7 @@ struct MeetingFindingsReviewCard: View {
     /// The destination a manual analysis is running for. Analysis only shows as
     /// running on that destination, never on a meeting opened meanwhile.
     @State private var analyzingIdentity: String?
+    @State private var analysisState: ImbaBrainAnalysisTracker.State?
     @State private var isQueuedInBackfill = false
     @State private var hasLoadedOnce = false
     @State private var resolvingIDs: Set<String> = []
@@ -571,6 +572,18 @@ struct MeetingFindingsReviewCard: View {
         Group {
             if session.transcriptStatus == .completed, let target = authTarget {
                 VStack(alignment: .leading, spacing: 10) {
+                    if isAnalyzing || isQueuedInBackfill {
+                        analyzingIndicatorRow
+                    } else {
+                        if analysisState == .failed {
+                            Text(PublicUICopy.text("ImbaBrain analysis failed", "Falló el análisis de ImbaBrain"))
+                                .foregroundStyle(HalleUI.warningText)
+                        } else if !pendingSegments.isEmpty || !pendingFindings.isEmpty {
+                            Text(PublicUICopy.text("ImbaBrain review needed", "ImbaBrain en revisión"))
+                        } else if analysisState == .ready && hasLoadedOnce {
+                            Text(PublicUICopy.text("ImbaBrain analysis ready", "Análisis de ImbaBrain listo"))
+                        }
+                    }
                     if !pendingSegments.isEmpty {
                         PostMeetingContextReviewCard(
                             segments: pendingSegmentsForCard,
@@ -586,9 +599,7 @@ struct MeetingFindingsReviewCard: View {
 
                     if !pendingFindings.isEmpty {
                         pendingFindingsSection(target: target)
-                    } else if isAnalyzing || isQueuedInBackfill {
-                        analyzingIndicatorRow
-                    } else if pendingSegments.isEmpty && findings.isEmpty && hasLoadedOnce && !isLoading {
+                    } else if !isAnalyzing && !isQueuedInBackfill && pendingSegments.isEmpty && findings.isEmpty && hasLoadedOnce && !isLoading {
                         analyzePromptRow
                     }
 
@@ -800,7 +811,8 @@ struct MeetingFindingsReviewCard: View {
             isQueuedInBackfill = false
             return
         }
-        isQueuedInBackfill = ImbaBrainAnalysisTracker.shared.isInFlight(meetingId: target.meetingId)
+        analysisState = ImbaBrainAnalysisTracker.shared.state(for: target.meetingId)
+        isQueuedInBackfill = analysisState == .pending
     }
 
     private func reasonBadge(for claimStatus: String) -> (label: String, tone: HalleStatusTone) {
@@ -861,6 +873,9 @@ struct MeetingFindingsReviewCard: View {
             guard isCurrent(identity) else { return }
             findings = response.findings
             segmentsNeedingReview = response.segmentsNeedingReview
+            if analysisState == .review && pendingFindings.isEmpty && pendingSegments.isEmpty {
+                analysisState = .ready
+            }
             errorMessage = nil
         } catch ProjectContextClientError.apiError(let status, _) where status == 404 {
             guard isCurrent(identity) else { return }

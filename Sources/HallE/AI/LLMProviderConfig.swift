@@ -146,7 +146,30 @@ extension LLMProviderConfig {
     mutating func applyKindChange(to newKind: ProviderKind) {
         kind = newKind
         baseURL = newKind.defaultBaseURL
-        if model.isEmpty { model = newKind.defaultModel }
+        if model.isEmpty || (!newKind.baseURLEditable && !isCompatibleModel) {
+            model = newKind.defaultModel
+        }
+    }
+
+    // Never redirect a saved custom key to a different provider.
+    var isCompatibleModel: Bool {
+        let name = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let host = URL(string: effectiveBaseURL)?.host?.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        switch host {
+        case "api.anthropic.com": return kind == .anthropic && name.hasPrefix("claude")
+        case "generativelanguage.googleapis.com": return name.hasPrefix("gemini-")
+        case "api.mistral.ai", "api.openai.com":
+            return !name.hasPrefix("gemini-") && !name.hasPrefix("claude")
+                && !(host == "api.mistral.ai" && name.hasPrefix("gpt-"))
+                && !(host == "api.openai.com" && name.hasPrefix("mistral"))
+        default: return true
+        }
+    }
+
+    var adapterWarning: String? {
+        guard kind != .disabled, !isCompatibleModel else { return nil }
+        return PublicUICopy.text("Check the provider, URL and model before connecting.",
+                                 "Revisa el proveedor, la URL y el modelo antes de conectar.")
     }
 
     /// True when `effectiveBaseURL` has an `http` or `https` scheme and a non-empty host.

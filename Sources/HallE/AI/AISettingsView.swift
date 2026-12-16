@@ -27,6 +27,8 @@ struct AISettingsView: View {
                     ForEach(ProviderKind.allCases) { Text($0.displayName).tag($0) }
                 }
                 .onChange(of: config.kind) { _, kind in
+                    apiKeyInput = ""
+                    testResult = nil
                     config.applyKindChange(to: kind)
                     Task { @MainActor in await refreshKeyStatus() }
                 }
@@ -44,6 +46,9 @@ struct AISettingsView: View {
                         .foregroundStyle(.red)
                     }
                     TextField(PublicUICopy.text("Model", "Modelo"), text: $config.model)
+                    if let warning = config.adapterWarning {
+                        Text(warning).font(.caption).foregroundStyle(.red)
+                    }
                 }
             }
 
@@ -100,7 +105,7 @@ struct AISettingsView: View {
                         if testing { HStack { ProgressView().controlSize(.small); Text(PublicUICopy.text("Testing…", "Probando…")) } }
                         else { Text(AISettingsCopy.testConnection) }
                     }
-                    .disabled(testing)
+                    .disabled(testing || config.adapterWarning != nil)
                     if let testResult {
                         Text(testResult).font(.caption)
                             .foregroundStyle(testSucceeded ? .green : .red)
@@ -192,10 +197,14 @@ struct AISettingsView: View {
         testing = true; testResult = nil
         defer { testing = false }
         config.save()
-        let key = config.kind.needsAPIKey ? await config.resolveAPIKeyAsync() : nil
+        let snapshot = config
+        guard snapshot.adapterWarning == nil else { return }
+        let key = snapshot.kind.needsAPIKey ? await snapshot.resolveAPIKeyAsync() : nil
+        guard snapshot == config else { return }
         let provider = LLMProviderFactory.makeForTest(config: config, apiKey: key)
         do {
             let result = try await provider.testConnection()
+            guard snapshot == config else { return }
             testSucceeded = result.ok
             testResult = result.ok
                 ? PublicUICopy.text("Connected", "Conectado")

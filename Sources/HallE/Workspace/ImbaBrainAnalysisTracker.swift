@@ -39,6 +39,31 @@ final class ImbaBrainAnalysisTracker: @unchecked Sendable {
     private let fileURL: URL?
     private var records: [String: ImbaBrainAnalysisRecord] = [:]
     private var inFlightMeetingIds: Set<String> = []
+    private var failedIDs: Set<String> = []
+
+    enum State { case pending, failed, review, ready }
+
+    func state(for meetingId: String) -> State? {
+        let key = normalize(meetingId)
+        return lock.withLock {
+            ensureLoadedLocked()
+            if inFlightMeetingIds.contains(key) { return .pending }
+            if failedIDs.contains(key) { return .failed }
+            guard let record = records[key] else { return nil }
+            return record.pendingCount > 0 || record.needsUserConfirmation ? .review : .ready
+        }
+    }
+
+    func markFailed(meetingId: String) {
+        let key = normalize(meetingId)
+        guard !key.isEmpty else { return }
+        lock.withLock {
+            inFlightMeetingIds.remove(key)
+            failedIDs.insert(key)
+        }
+        postStateChanged(meetingId: key, status: "failed")
+    }
+
     private var loadedFromDisk = false
 
     init(fileURL: URL? = ImbaBrainAnalysisTracker.defaultFileURL) {
@@ -87,6 +112,7 @@ final class ImbaBrainAnalysisTracker: @unchecked Sendable {
         )
         lock.withLock {
             ensureLoadedLocked()
+            failedIDs.remove(key)
             records[key] = entry
             inFlightMeetingIds.remove(key)
             saveLocked()
@@ -99,7 +125,8 @@ final class ImbaBrainAnalysisTracker: @unchecked Sendable {
         guard !key.isEmpty else { return }
         let removed = lock.withLock { () -> Bool in
             ensureLoadedLocked()
-            let had = records.removeValue(forKey: key) != nil
+            let had = records.removeValue(forKey: key) != nil || failedIDs.contains(key)
+            failedIDs.remove(key)
             if had {
                 saveLocked()
             }

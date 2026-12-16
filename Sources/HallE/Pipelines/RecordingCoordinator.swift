@@ -2375,9 +2375,11 @@ enum RecordingCoordinator {
                 }
                 return response
             } catch {
-                Log.rec.warning(
-                    "cloud context analysis failed (non-blocking) meetingId=\(normalizedMeetingId, privacy: .public): \(error.localizedDescription, privacy: .public)"
-                )
+                tracker.markFailed(meetingId: normalizedMeetingId)
+                let status: Int
+                if case ProjectContextClientError.apiError(let code, _) = error { status = code }
+                else { status = 0 }
+                Log.rec.warning("ImbaBrain analysis failed HTTP=\(status, privacy: .public)")
                 return nil
             }
         }
@@ -2440,12 +2442,12 @@ enum RecordingCoordinator {
     nonisolated static func isImbaBrainBackfillStoppingError(_ error: Error) -> Bool {
         if let clientError = error as? ProjectContextClientError {
             if case .apiError(let status, _) = clientError {
-                return status == 401 || status == 503
+                return status == 401 || status == 429 || (500...599).contains(status)
             }
         }
         if let accountError = error as? AccountAgendaError {
             if case .response(let status, _) = accountError {
-                return status == 401 || status == 503
+                return status == 401 || status == 429 || (500...599).contains(status)
             }
         }
         if let urlError = error as? URLError {
@@ -2745,10 +2747,11 @@ enum RecordingCoordinator {
                     }
                 }
             } catch {
-                tracker.clearInFlight(meetingId: item.meetingId)
-                Log.rec.warning(
-                    "ImbaBrain backfill failed for meetingId=\(item.meetingId, privacy: .public): \(error.localizedDescription, privacy: .public)"
-                )
+                tracker.markFailed(meetingId: item.meetingId)
+                let status: Int
+                if case ProjectContextClientError.apiError(let code, _) = error { status = code }
+                else { status = 0 }
+                Log.rec.warning("ImbaBrain analysis failed HTTP=\(status, privacy: .public)")
                 if isImbaBrainBackfillStoppingError(error) {
                     summary.stoppedEarlyDueToTransientError = true
                     break

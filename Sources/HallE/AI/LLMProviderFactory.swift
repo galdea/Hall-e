@@ -8,12 +8,14 @@ enum LLMProviderFactory {
     /// `makeAsync`.
     static func make(config: LLMProviderConfig = .load()) -> LLMProvider {
         guard config.useAI, config.kind != .disabled else { return DisabledLLMProvider() }
+        if let warning = config.adapterWarning { return DisabledLLMProvider(reason: warning) }
         return build(config: config, key: config.kind.needsAPIKey ? config.resolveAPIKey() : nil)
     }
 
     /// Same decision as `make`, with the Keychain read off the main thread.
     static func makeAsync(config: LLMProviderConfig = .load()) async -> LLMProvider {
         guard config.useAI, config.kind != .disabled else { return DisabledLLMProvider() }
+        if let warning = config.adapterWarning { return DisabledLLMProvider(reason: warning) }
         return build(config: config, key: config.kind.needsAPIKey ? await config.resolveAPIKeyAsync() : nil)
     }
 
@@ -42,7 +44,8 @@ enum LLMProviderFactory {
     /// A provider built directly for a "test connection" (uses a provided key,
     /// bypassing the useAI gate).
     static func makeForTest(config: LLMProviderConfig, apiKey: String?) -> LLMProvider {
-        switch config.kind {
+        if let warning = config.adapterWarning { return DisabledLLMProvider(reason: warning) }
+        return switch config.kind {
         case .anthropic: AnthropicProvider(config: config, apiKey: apiKey)
         case .gemini: GeminiProvider(config: config, apiKey: apiKey)
         case .disabled: DisabledLLMProvider()
