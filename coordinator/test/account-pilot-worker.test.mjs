@@ -45,7 +45,7 @@ test('only owner-issued live invitations and memberships admit users', async t =
   }
   const ownFeatures=(await (await call('auth/session','GET',undefined,owner.token)).json()).features;
   const memberFeatures=(await (await call('auth/session','GET',undefined,member.token)).json()).features;
-  assert.equal(ownFeatures.mcp,true); assert.equal(memberFeatures.mcp,false); assert.equal(memberFeatures.shareLinks,false);
+  assert.equal(ownFeatures.mcp,true); assert.equal(memberFeatures.mcp,true); assert.equal(memberFeatures.shareLinks,false);
   assert.equal((await call(`context/projects/${project}/invitations`,'POST',{targetEmail:'outside@example.test'},member.token)).status,403);
   assert.equal((await call(`context/projects/${project}/memberships/${member.userId}`,'DELETE',undefined,owner.token)).status,200);
   assert.equal((await call('auth/session','GET',undefined,member.token)).status,401);

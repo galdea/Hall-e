@@ -270,19 +270,20 @@ test("14. grounding multi-proyecto: estado vigente compacto de todos los proyect
     imba: { decisions: [{ id: "i1", decision: "Facturar por horas" }], tasks: [] },
     tamango: { decisions: [], tasks: [{ id: "tm1", title: "Cotizar ecommerce", status: "open" }] },
   });
-  assert.match(ctx, /ESTADO VIGENTE/);
-  assert.match(ctx, /Facturar por horas/);
-  assert.match(ctx, /Cotizar ecommerce/);
-  assert.match(ctx, /Unclassified/);
-  const line = ctx.split("\n").find(l => l.startsWith('- id="accurate" | D:'));
+  assert.match(ctx, /<catalog>/);
+  assert.match(ctx, /<active_state>/);
+  assert.match(ctx, /\[DEC:i1\] Facturar por horas/);
+  assert.match(ctx, /\[TASK:tm1\] Cotizar ecommerce \[open\]/);
+  const line = ctx.split("\n").find(l => l.startsWith('- id="accurate" | [DEC:'));
   assert.ok(line.length <= 800 + 40, `cap por proyecto: ${line.length}`);
   assert.doesNotMatch(ctx, /número 9 /);
 });
 
 test("15. buildCatalogPromptContext es retrocompatible sin activeProjectStates", () => {
   const ctx = buildCatalogPromptContext([{ id: "imba", name: "Imba" }], []);
-  assert.doesNotMatch(ctx, /ESTADO VIGENTE/);
-  assert.match(ctx, /PROYECTOS CONOCIDOS/);
+  assert.doesNotMatch(ctx, /<active_state>/);
+  assert.match(ctx, /<catalog>/);
+  assert.match(ctx, /Proyectos conocidos/);
 });
 
 test("16. analyzeMeetingTranscript inyecta el estado vigente en una sola pasada (1 llamada LLM)", async () => {
@@ -426,6 +427,7 @@ async function mcpFixture(t) {
     ...["revoked", "member"].map(u => db.prepare("INSERT INTO account_meetings(user_id, id, title, start_at, end_at, revision, deleted, last_mutation) VALUES (?, 'mo', 'M', ?, ?, 1, 0, 'x')").bind(u, NOW, NOW)),
     db.prepare("INSERT INTO imba_project_memberships(user_id, project_id, member_user_id, member_email, role, status, updated_at, revoked_at) VALUES ('owner', 'secret', 'revoked', 'r@x.cl', 'member', 'revoked', ?, ?)").bind(NOW, NOW),
     db.prepare("INSERT INTO imba_project_memberships(user_id, project_id, member_user_id, member_email, role, status, updated_at) VALUES ('owner', 'secret', 'member', 'm@x.cl', 'member', 'active', ?)").bind(NOW),
+    db.prepare("INSERT INTO imba_shared_meetings(owner_user_id, project_id, meeting_id, recording_id, summary_md, shared_at, updated_at) VALUES ('owner', 'secret', 'mo', 'rec-mo', 'Shared summary', ?, ?)").bind(NOW, NOW),
   ]);
   const call = async (userId, args) => {
     const env = {

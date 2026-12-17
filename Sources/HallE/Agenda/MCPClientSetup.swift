@@ -1,31 +1,71 @@
 import Foundation
 
 enum MCPRegistration: Equatable {
-    case missing, configured, conflict
+    case missing, configured, legacy, conflict
 
     static func inspect(_ data: Data?, kind: AccountMCPClientKind, endpoint: String) -> Self {
         guard let data else { return .missing }
         let name = AccountMCPOAuthSetup.serverName
         if kind == .codex {
-            // Recognize only plain URL tables. Let Codex handle TOML itself, including
-            // dotted keys, legacy bearer headers and nonstandard representations.
             guard let text = String(data: data, encoding: .utf8) else { return .conflict }
             let lines = text.components(separatedBy: .newlines).map {
                 $0.components(separatedBy: "#")[0].trimmingCharacters(in: .whitespaces)
             }.filter { !$0.isEmpty }
             let headers = ["[mcp_servers.\(name)]", "[mcp_servers.\"\(name)\"]", "[mcp_servers.'\(name)']"]
+            let subtablePrefixes = [
+                "[mcp_servers.\(name).",
+                "[mcp_servers.\"\(name)\".",
+                "[mcp_servers.'\(name)'.",
+            ]
             guard let start = lines.firstIndex(where: headers.contains) else {
-                return text.localizedCaseInsensitiveContains(name) || text.contains(endpoint) ? .conflict : .missing
+                let stripped = lines.joined(separator: "\n")
+                return stripped.localizedCaseInsensitiveContains(name) || stripped.contains(endpoint) ? .conflict : .missing
             }
+            let tableHeaders = lines.filter { $0.hasPrefix("[") && $0.contains(name) }
+            let hasUnexpectedHeader = tableHeaders.contains { header in
+                !headers.contains(header) && !subtablePrefixes.contains(where: { header.hasPrefix($0) })
+            }
+            guard !hasUnexpectedHeader,
+                  tableHeaders.filter({ headers.contains($0) }).count == 1 else { return .conflict }
+
             let body = lines.dropFirst(start + 1).prefix { !$0.hasPrefix("[") }
             let fields = body.map { line in
-                line.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: "=")
+                line.split(separator: "=", maxSplits: 1)
+                    .map { $0.trimmingCharacters(in: .whitespaces) }
+                    .joined(separator: "=")
             }
             guard fields.contains("url=\"\(endpoint)\"") || fields.contains("url='\(endpoint)'"),
                   fields.filter({ $0.hasPrefix("url=") }).count == 1,
-                  fields.allSatisfy({ $0.hasPrefix("url=") || $0 == "enabled=true" || $0 == "scopes=[\"context:read\"]" }),
-                  lines.filter({ $0.hasPrefix("[") && $0.contains(name) }).count == 1 else { return .conflict }
-            return .configured
+                  !fields.contains("enabled=false") else { return .conflict }
+
+            let legacySubtablePrefixes = [
+                "[mcp_servers.\(name).http_headers]",
+                "[mcp_servers.\"\(name)\".http_headers]",
+                "[mcp_servers.'\(name)'.http_headers]",
+                "[mcp_servers.\(name).headers]",
+                "[mcp_servers.\"\(name)\".headers]",
+                "[mcp_servers.'\(name)'.headers]",
+            ]
+            let hasLegacyAuthField = fields.contains {
+                $0.hasPrefix("http_headers=") || $0.hasPrefix("bearer_token_env_var=") || $0.hasPrefix("headers=")
+            } || tableHeaders.contains(where: { legacySubtablePrefixes.contains($0) })
+            if hasLegacyAuthField {
+                return .legacy
+            }
+
+            let allowedScalarKeys: Set<String> = [
+                "url", "enabled", "scopes", "oauth_resource", "tool_timeout_sec", "startup_timeout_sec",
+            ]
+            let validFields = fields.allSatisfy { field in
+                guard let eqIdx = field.firstIndex(of: "=") else { return false }
+                let key = String(field[..<eqIdx])
+                let val = String(field[field.index(after: eqIdx)...])
+                guard allowedScalarKeys.contains(key) else { return false }
+                if key == "enabled" { return val == "true" }
+                if key == "scopes" { return isValidCodexScopesValue(val) }
+                return true
+            }
+            return validFields ? .configured : .conflict
         }
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return .conflict }
         guard let value = root["mcpServers"] else { return .missing }
@@ -36,20 +76,34 @@ enum MCPRegistration: Equatable {
         }
         guard let server = entry as? [String: Any], server[key] as? String == endpoint,
               server["disabled"] as? Bool != true,
-              Set(server.keys).isSubset(of: [key, "type", "disabled"]),
               server["type"] == nil || server["type"] as? String == "http" else { return .conflict }
+        if let headers = server["headers"] as? [String: Any], !headers.isEmpty,
+           Set(server.keys).isSubset(of: [key, "type", "disabled", "headers"]) {
+            return .legacy
+        }
+        guard Set(server.keys).isSubset(of: [key, "type", "disabled"]) else { return .conflict }
         return .configured
+    }
+
+    private static func isValidCodexScopesValue(_ raw: String) -> Bool {
+        let normalized = raw.replacingOccurrences(of: "'", with: "\"")
+        guard let data = normalized.data(using: .utf8),
+              let arr = try? JSONSerialization.jsonObject(with: data) as? [String] else {
+            return false
+        }
+        return AccountMCPScope.isExplainable(arr)
     }
 }
 
 extension AccountMCPClientKind {
     var command: String { self == .antigravity ? "agy" : rawValue }
-    var configPath: String {
+    var configPath: String { configPaths.first ?? "" }
+    var configPaths: [String] {
         switch self {
-        case .codex: return ".codex/config.toml"
-        case .antigravity: return ".gemini/config/mcp_config.json"
-        case .claude: return ".claude.json"
-        case .other: return ""
+        case .codex: return [".codex/config.toml"]
+        case .antigravity: return [".gemini/antigravity/mcp_config.json", ".gemini/config/mcp_config.json"]
+        case .claude: return [".claude.json"]
+        case .other: return []
         }
     }
 
@@ -122,12 +176,29 @@ struct AccountMCPConnector {
         }
         // An alternate profile may point at a different account or a shared config.
         guard !alternateProfiles.contains(overrideKey) else { return .conflict }
-        do {
-            return try .inspect(readFile(home.appendingPathComponent(kind.configPath)), kind: kind, endpoint: endpoint)
-        } catch { return .conflict }
+        var resolved: MCPRegistration = .missing
+        for path in kind.configPaths {
+            let status: MCPRegistration
+            do {
+                status = try .inspect(readFile(home.appendingPathComponent(path)), kind: kind, endpoint: endpoint)
+            } catch {
+                return .conflict
+            }
+            switch status {
+            case .conflict:
+                return .conflict
+            case .configured:
+                resolved = .configured
+            case .legacy:
+                if resolved == .missing { resolved = .legacy }
+            case .missing:
+                break
+            }
+        }
+        return resolved
     }
 
-    func connect(_ kind: AccountMCPClientKind, origin: URL, executablePath: String?) async throws -> Outcome {
+    func connect(_ kind: AccountMCPClientKind, origin: URL, executablePath: String?, supportsWrite: Bool = false) async throws -> Outcome {
         guard let endpoint = AccountMCPOAuthSetup.endpoint(origin: origin) else { throw Failure.unsafeOrigin }
         let name = AccountMCPOAuthSetup.serverName
         let registration = registration(kind, origin: origin)
@@ -135,7 +206,9 @@ struct AccountMCPConnector {
         let args: [String]
         switch kind {
         case .codex:
-            args = registration == .configured ? AccountMCPOAuthSetup.codexLoginArguments : ["mcp", "add", name, "--url", endpoint]
+            args = registration == .configured
+                ? AccountMCPOAuthSetup.codexLoginArguments(supportsWrite: supportsWrite)
+                : ["mcp", "add", name, "--url", endpoint]
         case .claude:
             guard let add = AccountMCPOAuthSetup.claudeArguments(origin: origin) else { throw Failure.unsafeOrigin }
             args = add
@@ -143,7 +216,14 @@ struct AccountMCPConnector {
         case .other: throw Failure.unsafeOrigin
         }
         if registration == .configured && kind != .codex { return .configured(nextStep: kind.instructions) }
-        let command = ([kind.command] + args).joined(separator: " ")
+        let removeForClaudeLegacy = registration == .legacy && kind == .claude
+        let command: String = {
+            let addCommand = ([kind.command] + args).joined(separator: " ")
+            if removeForClaudeLegacy {
+                return "\(kind.command) mcp remove --scope user \(name) && \(addCommand)"
+            }
+            return addCommand
+        }()
         guard !sandboxed, let path = executablePath, path.hasPrefix("/"),
               URL(fileURLWithPath: path).lastPathComponent == kind.command else {
             if kind == .antigravity && executablePath == nil {
@@ -153,6 +233,11 @@ struct AccountMCPConnector {
                     "Antigravity → MCP → Manage servers → View raw config. Agrega la entrada en mcpServers y autoriza."))
             }
             return .manual(command: command, nextStep: kind.instructions)
+        }
+        if removeForClaudeLegacy {
+            guard await run(path, ["mcp", "remove", "--scope", "user", name]) == 0 else {
+                throw Failure.commandFailed(command)
+            }
         }
         guard await run(path, args) == 0 else { throw Failure.commandFailed(command) }
         return .configured(nextStep: kind.instructions)

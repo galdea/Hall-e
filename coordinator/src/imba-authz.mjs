@@ -380,6 +380,67 @@ function buildCorpusAuthz({
   };
 }
 
+export function canAccessProjectRepo(authz, repo) {
+  if (!authz || !repo) return false;
+  if (authz.historicalScope === "full_project") return true;
+  if (authz.historicalScope === "from_join") {
+    return authz.canAccessItem({ id: repo.id, updated_at: repo.updated_at, timestamp: repo.updated_at });
+  }
+  if (authz.historicalScope === "explicit_subset") {
+    return authz.explicitItemIdSet.has(authz.project.id) || authz.canAccessItem({
+      id: repo.id,
+      itemId: repo.repo_full_name ?? repo.repoFullName,
+    });
+  }
+  return false;
+}
+
+export async function isMeetingVisibleToAuthz(db, authz, meetingId) {
+  const ownerId = authz?.ownerUserId;
+  const normalizedMeetingId = String(meetingId ?? "").trim();
+  if (!ownerId || !normalizedMeetingId) {
+    return { visible: false, deleted: false, reason: "meeting_not_found" };
+  }
+  const meetingRow = await db.prepare(
+    "SELECT id, deleted FROM account_meetings WHERE user_id=? AND lower(id)=lower(?)"
+  ).bind(ownerId, normalizedMeetingId).first();
+  if (meetingRow && Number(meetingRow.deleted) === 1) {
+    return { visible: false, deleted: true, reason: "meeting_not_found" };
+  }
+  if (authz.actorUserId === ownerId) {
+    return { visible: true, deleted: false, reason: null };
+  }
+  const visRow = await db.prepare(`
+    SELECT visibility_mode FROM imba_meeting_visibility
+    WHERE owner_user_id=? AND project_id=? AND lower(meeting_id)=lower(?)
+  `).bind(ownerId, authz.project.id, normalizedMeetingId).first().catch(() => null);
+  if (visRow && visRow.visibility_mode === "private_override") {
+    return { visible: false, deleted: false, reason: "meeting_not_shared" };
+  }
+  const sharedRow = await db.prepare(`
+    SELECT sm.meeting_id, sm.shared_at, sm.updated_at, m.start_at AS meeting_start_at
+    FROM imba_shared_meetings sm
+    LEFT JOIN account_meetings m ON m.user_id = sm.owner_user_id AND lower(m.id) = lower(sm.meeting_id)
+    WHERE sm.owner_user_id=? AND sm.project_id=? AND lower(sm.meeting_id)=lower(?)
+    LIMIT 1
+  `).bind(ownerId, authz.project.id, normalizedMeetingId).first().catch(() => null);
+  if (sharedRow) {
+    const ts = sharedRow.meeting_start_at || sharedRow.shared_at || sharedRow.updated_at || null;
+    if (authz.canAccessItem({ id: sharedRow.meeting_id, meetingId: sharedRow.meeting_id, timestamp: ts })) {
+      return { visible: true, deleted: false, reason: null };
+    }
+  }
+  const { results: pubs = [] } = await db.prepare(`
+    SELECT id, project_id, meeting_id, revision_id, audience_json, published_by, published_at, revoked_at
+    FROM imba_publications
+    WHERE user_id=? AND project_id=? AND lower(meeting_id)=lower(?) AND revoked_at IS NULL
+  `).bind(ownerId, authz.project.id, normalizedMeetingId).all().catch(() => ({ results: [] }));
+  if (authz.filterPublications(pubs).length > 0) {
+    return { visible: true, deleted: false, reason: null };
+  }
+  return { visible: false, deleted: false, reason: "meeting_not_shared" };
+}
+
 function checkCapability(role, capability) {
   if (capability === "owner" && role !== "owner") {
     return { allowed: false, status: 403, reason: "insufficient_role" };
@@ -488,8 +549,12 @@ async function resolveTargetProject(db, actorUserId, { ownerUserId = null, proje
     }
 
     // No explicit ownerUserId: check owned projects first, then memberships.
-    const ownProj = await db.prepare("SELECT id, name FROM account_projects WHERE user_id=? AND id=?")
-      .bind(actorUserId, projectId).first();
+    const ownProj = await db.prepare(`
+      SELECT p.id, p.name
+      FROM account_projects p
+      LEFT JOIN account_project_state s ON s.user_id = p.user_id AND s.id = p.id
+      WHERE p.user_id=? AND p.id=? AND (s.id IS NULL OR s.deleted = 0)
+    `).bind(actorUserId, projectId).first();
     if (ownProj) return { found: true, ownerUserId: actorUserId, project: { id: ownProj.id, name: ownProj.name } };
 
     const memRow = await db.prepare(`
@@ -551,9 +616,12 @@ async function resolveTargetProject(db, actorUserId, { ownerUserId = null, proje
     }
 
     // 3. Actor's own projects.
-    const ownRows = (await db.prepare(
-      "SELECT id, name FROM account_projects WHERE user_id=?"
-    ).bind(actorUserId).all()).results ?? [];
+    const ownRows = (await db.prepare(`
+      SELECT p.id, p.name
+      FROM account_projects p
+      LEFT JOIN account_project_state s ON s.user_id = p.user_id AND s.id = p.id
+      WHERE p.user_id=? AND (s.id IS NULL OR s.deleted = 0)
+    `).bind(actorUserId).all()).results ?? [];
     const matchedOwn = ownRows.find(r => matchRef(r.id, r.name));
     if (matchedOwn) {
       return { found: true, ownerUserId: actorUserId, project: { id: matchedOwn.id, name: matchedOwn.name } };
@@ -681,16 +749,18 @@ export async function resolveAuthorizedProjectCorpus(db, actorUserId, {
  * Lists all projects where `actorUserId` is an active owner or active member,
  * excluding revoked/pending/transferred-away projects.
  */
-export async function listAuthorizedProjectsForUser(db, actorUserId) {
+export async function listAuthorizedProjectsForUser(db, actorUserId, { includeOwn = true } = {}) {
   await ensureImbaSchema(db);
   const seenIds = new Set();
   const projects = [];
 
   const candidateIds = new Set();
-  const owned = (await db.prepare("SELECT id FROM account_projects WHERE user_id=?").bind(actorUserId).all()).results ?? [];
-  for (const r of owned) candidateIds.add(r.id);
-  const shared = (await db.prepare("SELECT project_id FROM imba_shared_projects WHERE owner_user_id=?").bind(actorUserId).all()).results ?? [];
-  for (const r of shared) candidateIds.add(r.project_id);
+  if (includeOwn) {
+    const owned = (await db.prepare("SELECT id FROM account_projects WHERE user_id=?").bind(actorUserId).all()).results ?? [];
+    for (const r of owned) candidateIds.add(r.id);
+    const shared = (await db.prepare("SELECT project_id FROM imba_shared_projects WHERE owner_user_id=?").bind(actorUserId).all()).results ?? [];
+    for (const r of shared) candidateIds.add(r.project_id);
+  }
   const memberOf = (await db.prepare("SELECT project_id FROM imba_project_memberships WHERE member_user_id=? AND status='active'").bind(actorUserId).all()).results ?? [];
   for (const r of memberOf) candidateIds.add(r.project_id);
 
@@ -698,6 +768,7 @@ export async function listAuthorizedProjectsForUser(db, actorUserId) {
     if (seenIds.has(projectId)) continue;
     const authz = await resolveAuthorizedProjectCorpus(db, actorUserId, { projectId, capability: "read" });
     if (authz.allowed) {
+      if (!includeOwn && authz.ownerUserId === actorUserId) continue;
       seenIds.add(projectId);
       projects.push(authz);
     }
@@ -762,6 +833,71 @@ export async function inspectProjectAdminState(db, ownerUserId, projectId, { tar
 }
 
 /**
+ * Inspects relinked tables for PK or UNIQUE constraint collisions that cannot be safely
+ * deduplicated (cross-project same-ID rows or distinct content in the same project).
+ */
+export async function detectRelinkSharedProjectConflicts(db, {
+  projectId,
+  fromOwnerUserId,
+  toOwnerUserId,
+}) {
+  await ensureImbaSchema(db);
+  if (!fromOwnerUserId || !toOwnerUserId || fromOwnerUserId === toOwnerUserId) return [];
+  const conflicts = [];
+
+  const idScopedChecks = [
+    { table: "project_tasks", ownerCol: "user_id", projectCol: "project_id", sigCol: "title" },
+    { table: "project_decisions", ownerCol: "user_id", projectCol: "project_id", sigCol: "decision" },
+    { table: "project_ideas", ownerCol: "user_id", projectCol: "project_id", sigCol: "title" },
+    { table: "project_repositories", ownerCol: "user_id", projectCol: "project_id", sigCol: "repo_full_name" },
+    { table: "context_correction_rules", ownerCol: "user_id", projectCol: "target_project_id", sigCol: "match_phrase" },
+    { table: "project_email_digests", ownerCol: "user_id", projectCol: "project_id", sigCol: "subject" },
+    { table: "imba_context_items", ownerCol: "owner_user_id", projectCol: "project_id", sigCol: "title" },
+    { table: "imba_context_revisions", ownerCol: "user_id", projectCol: "project_id", sigCol: "summary_md" },
+    { table: "imba_publications", ownerCol: "user_id", projectCol: "project_id", sigCol: "meeting_id" },
+  ];
+
+  for (const cfg of idScopedChecks) {
+    const { results } = await db.prepare(`
+      SELECT s.id AS id, d.${cfg.projectCol} AS dest_project_id, s.${cfg.sigCol} AS src_sig, d.${cfg.sigCol} AS dest_sig
+      FROM ${cfg.table} s
+      JOIN ${cfg.table} d ON d.${cfg.ownerCol}=? AND d.id=s.id
+      WHERE s.${cfg.ownerCol}=? AND s.${cfg.projectCol}=?
+    `).bind(toOwnerUserId, fromOwnerUserId, projectId).all();
+    for (const row of results ?? []) {
+      if (row.dest_project_id !== projectId || String(row.src_sig ?? "") !== String(row.dest_sig ?? "")) {
+        conflicts.push({ table: cfg.table, reason: "pk_collision", id: row.id, destProjectId: row.dest_project_id });
+      }
+    }
+  }
+
+  // Additional UNIQUE constraints on repo_full_name and (provider, thread_id)
+  const { results: repoConflicts } = await db.prepare(`
+    SELECT s.id AS src_id, d.id AS dest_id, s.repo_full_name
+    FROM project_repositories s
+    JOIN project_repositories d ON d.user_id=? AND d.project_id=s.project_id AND d.repo_full_name=s.repo_full_name
+    WHERE s.user_id=? AND s.project_id=? AND d.id <> s.id
+  `).bind(toOwnerUserId, fromOwnerUserId, projectId).all();
+  for (const row of repoConflicts ?? []) {
+    conflicts.push({ table: "project_repositories", reason: "unique_repo_collision", repo: row.repo_full_name });
+  }
+
+  const { results: mailConflicts } = await db.prepare(`
+    SELECT s.id AS src_id, d.project_id AS dest_project_id, s.provider, s.thread_id, s.subject AS src_sig, d.subject AS dest_sig
+    FROM project_email_digests s
+    JOIN project_email_digests d ON d.user_id=? AND d.provider=s.provider AND d.thread_id=s.thread_id
+    WHERE s.user_id=? AND s.project_id=?
+  `).bind(toOwnerUserId, fromOwnerUserId, projectId).all();
+  for (const row of mailConflicts ?? []) {
+    if (row.dest_project_id !== projectId || String(row.src_sig ?? "") !== String(row.dest_sig ?? "")) {
+      conflicts.push({ table: "project_email_digests", reason: "unique_thread_collision", threadId: row.thread_id });
+    }
+  }
+
+  return conflicts;
+}
+
+/**
  * Builds SQL statements to re-link a shared project's ownership & storage namespace from
  * `fromOwnerUserId` to `toOwnerUserId` without triggering destructive ON DELETE CASCADE.
  */
@@ -804,16 +940,24 @@ export async function buildRelinkSharedProjectStatements(db, {
   // the account permanently undeletable. Each row moves only where its key is free; what cannot
   // move is a duplicate of a row the new namespace already has, so it is dropped rather than left
   // dangling in a namespace that is going away.
-  const relinkRows = (table, ownerColumn, scopeColumn, keyColumns) => {
+  const relinkRows = (table, ownerColumn, scopeColumn, keyColumns, extraSet = "", globalPkCheck = true) => {
+    const scopeGuard = globalPkCheck ? "" : ` AND dup.${scopeColumn}=${table}.${scopeColumn}`;
     const sameKey = keyColumns.map(col => `dup.${col} = ${table}.${col}`).join(" AND ");
     const scope = `WHERE ${ownerColumn}=? AND ${scopeColumn}=? AND ${alive}`;
+    const setExtra = extraSet ? `${extraSet}, ` : "";
     return [
-      db.prepare(`UPDATE ${table} SET ${ownerColumn}=? ${scope}
-        AND NOT EXISTS (SELECT 1 FROM ${table} dup WHERE dup.${ownerColumn}=? AND dup.${scopeColumn}=${table}.${scopeColumn} AND ${sameKey})`)
+      db.prepare(`UPDATE ${table} SET ${setExtra}${ownerColumn}=? ${scope}
+        AND NOT EXISTS (SELECT 1 FROM ${table} dup WHERE dup.${ownerColumn}=?${scopeGuard} AND ${sameKey})`)
         .bind(toOwnerUserId, fromOwnerUserId, projectId, toOwnerUserId, toOwnerUserId),
       db.prepare(`DELETE FROM ${table} ${scope}`).bind(fromOwnerUserId, projectId, toOwnerUserId),
     ];
   };
+
+  const optionalTables = new Set(
+    ((await db.prepare(
+      "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('imba_whatsapp_findings','imba_console_project_links','imba_console_work_orders','imba_console_execution_reports')"
+    ).all()).results ?? []).map(r => r.name)
+  );
 
   const stmts = [];
   if (!targetProj) {
@@ -840,30 +984,62 @@ export async function buildRelinkSharedProjectStatements(db, {
         name = CASE WHEN imba_shared_projects.name = '' THEN excluded.name ELSE imba_shared_projects.name END,
         updated_at = excluded.updated_at
     `).bind(projectId, toOwnerUserId, projectName, fromOwnerUserId, nowIso, nowIso, toOwnerUserId),
-    ...relinkRows("imba_project_memberships", "user_id", "project_id", ["member_user_id"]),
+    ...relinkRows("imba_project_memberships", "user_id", "project_id", ["member_user_id"], "", false),
     ...relinkRows("imba_project_invitations", "user_id", "project_id", ["id"]),
     ...relinkRows("imba_publications", "user_id", "project_id", ["id"]),
     ...relinkRows("imba_context_items", "owner_user_id", "project_id", ["id"]),
     ...relinkRows("imba_context_revisions", "user_id", "project_id", ["id"]),
     ...relinkRows("imba_sync_outbox", "user_id", "scope_id", ["id"]),
-    ...relinkRows("imba_sync_tombstones", "user_id", "scope_id", ["entity_type", "entity_id"]),
-    db.prepare(`UPDATE account_project_cards SET organization_id=NULL, user_id=? WHERE user_id=? AND project_id=? AND ${alive} AND NOT EXISTS (SELECT 1 FROM account_project_cards c2 WHERE c2.user_id=? AND c2.project_id=?)`)
-      .bind(toOwnerUserId, fromOwnerUserId, projectId, toOwnerUserId, toOwnerUserId, projectId),
-    db.prepare(`UPDATE project_living_context SET user_id=? WHERE user_id=? AND project_id=? AND ${alive} AND NOT EXISTS (SELECT 1 FROM project_living_context c2 WHERE c2.user_id=? AND c2.project_id=?)`)
-      .bind(toOwnerUserId, fromOwnerUserId, projectId, toOwnerUserId, toOwnerUserId, projectId),
-    db.prepare(`UPDATE project_tasks SET owner_person_id=NULL, source_meeting_id=NULL, user_id=? WHERE user_id=? AND project_id=? AND ${alive}`)
-      .bind(toOwnerUserId, fromOwnerUserId, projectId, toOwnerUserId),
-    db.prepare(`UPDATE project_decisions SET source_meeting_id=NULL, user_id=? WHERE user_id=? AND project_id=? AND ${alive}`)
-      .bind(toOwnerUserId, fromOwnerUserId, projectId, toOwnerUserId),
-    db.prepare(`UPDATE project_ideas SET source_meeting_id=NULL, user_id=? WHERE user_id=? AND project_id=? AND ${alive}`)
-      .bind(toOwnerUserId, fromOwnerUserId, projectId, toOwnerUserId),
-    db.prepare(`UPDATE project_repositories SET user_id=? WHERE user_id=? AND project_id=? AND ${alive} AND NOT EXISTS (SELECT 1 FROM project_repositories r2 WHERE r2.user_id=? AND r2.project_id=? AND r2.repo_full_name=project_repositories.repo_full_name)`)
-      .bind(toOwnerUserId, fromOwnerUserId, projectId, toOwnerUserId, toOwnerUserId, projectId),
-    db.prepare(`UPDATE context_correction_rules SET target_project_id=?, user_id=? WHERE user_id=? AND target_project_id=? AND ${alive}`)
-      .bind(projectId, toOwnerUserId, fromOwnerUserId, projectId, toOwnerUserId),
-    db.prepare(`UPDATE project_email_digests SET user_id=? WHERE user_id=? AND project_id=? AND ${alive} AND NOT EXISTS (SELECT 1 FROM project_email_digests d2 WHERE d2.user_id=? AND d2.provider=project_email_digests.provider AND d2.thread_id=project_email_digests.thread_id)`)
-      .bind(toOwnerUserId, fromOwnerUserId, projectId, toOwnerUserId, toOwnerUserId),
+    ...relinkRows("imba_sync_tombstones", "user_id", "scope_id", ["entity_type", "entity_id"], "", false),
+    ...relinkRows("account_project_cards", "user_id", "project_id", ["project_id"], "organization_id=NULL", false),
+    ...relinkRows("project_living_context", "user_id", "project_id", ["project_id"], "", false),
+    ...relinkRows("project_tasks", "user_id", "project_id", ["id"], "owner_person_id=NULL, source_meeting_id=NULL"),
+    ...relinkRows("project_decisions", "user_id", "project_id", ["id"], "source_meeting_id=NULL"),
+    ...relinkRows("project_ideas", "user_id", "project_id", ["id"], "source_meeting_id=NULL"),
+    db.prepare(`UPDATE project_repositories SET user_id=? WHERE user_id=? AND project_id=? AND ${alive}
+      AND NOT EXISTS (SELECT 1 FROM project_repositories r2 WHERE r2.user_id=? AND r2.id=project_repositories.id)
+      AND NOT EXISTS (SELECT 1 FROM project_repositories r3 WHERE r3.user_id=? AND r3.project_id=project_repositories.project_id AND r3.repo_full_name=project_repositories.repo_full_name)`)
+      .bind(toOwnerUserId, fromOwnerUserId, projectId, toOwnerUserId, toOwnerUserId, toOwnerUserId),
+    db.prepare(`DELETE FROM project_repositories WHERE user_id=? AND project_id=? AND ${alive}`)
+      .bind(fromOwnerUserId, projectId, toOwnerUserId),
+    ...relinkRows("context_correction_rules", "user_id", "target_project_id", ["id"]),
+    db.prepare(`UPDATE project_email_digests SET user_id=? WHERE user_id=? AND project_id=? AND ${alive}
+      AND NOT EXISTS (SELECT 1 FROM project_email_digests d2 WHERE d2.user_id=? AND d2.provider=project_email_digests.provider AND d2.thread_id=project_email_digests.thread_id)
+      AND NOT EXISTS (SELECT 1 FROM project_email_digests d3 WHERE d3.user_id=? AND d3.id=project_email_digests.id)`)
+      .bind(toOwnerUserId, fromOwnerUserId, projectId, toOwnerUserId, toOwnerUserId, toOwnerUserId),
+    db.prepare(`DELETE FROM project_email_digests WHERE user_id=? AND project_id=? AND ${alive}`)
+      .bind(fromOwnerUserId, projectId, toOwnerUserId),
   );
+
+  if (optionalTables.has("imba_whatsapp_findings")) {
+    stmts.push(
+      db.prepare(`UPDATE imba_whatsapp_findings SET user_id=? WHERE user_id=? AND project_id=? AND ${alive}
+        AND NOT EXISTS (SELECT 1 FROM imba_whatsapp_findings w2 WHERE w2.user_id=? AND w2.id=imba_whatsapp_findings.id)
+        AND NOT EXISTS (SELECT 1 FROM imba_whatsapp_findings w3 WHERE w3.user_id=? AND w3.project_id=imba_whatsapp_findings.project_id AND w3.chat_id=imba_whatsapp_findings.chat_id AND w3.dedup_fingerprint=imba_whatsapp_findings.dedup_fingerprint)`)
+        .bind(toOwnerUserId, fromOwnerUserId, projectId, toOwnerUserId, toOwnerUserId, toOwnerUserId),
+      db.prepare(`DELETE FROM imba_whatsapp_findings WHERE user_id=? AND project_id=? AND ${alive}`)
+        .bind(fromOwnerUserId, projectId, toOwnerUserId),
+    );
+  }
+  if (optionalTables.has("imba_console_project_links")) {
+    stmts.push(
+      ...relinkRows("imba_console_project_links", "user_id", "context_project_id", ["context_project_id"]),
+    );
+  }
+  if (optionalTables.has("imba_console_work_orders")) {
+    stmts.push(
+      db.prepare(`UPDATE imba_console_work_orders SET user_id=? WHERE user_id=? AND project_id=? AND ${alive}
+        AND NOT EXISTS (SELECT 1 FROM imba_console_work_orders c2 WHERE c2.work_order_id=imba_console_work_orders.work_order_id AND c2.user_id=?)`)
+        .bind(toOwnerUserId, fromOwnerUserId, projectId, toOwnerUserId, toOwnerUserId),
+    );
+  }
+  if (optionalTables.has("imba_console_execution_reports")) {
+    stmts.push(
+      db.prepare(`UPDATE imba_console_execution_reports SET user_id=? WHERE user_id=? AND project_id=? AND ${alive}
+        AND NOT EXISTS (SELECT 1 FROM imba_console_execution_reports r2 WHERE r2.user_id=? AND r2.dedupe_key=imba_console_execution_reports.dedupe_key)`)
+        .bind(toOwnerUserId, fromOwnerUserId, projectId, toOwnerUserId, toOwnerUserId),
+    );
+  }
 
   return stmts;
 }

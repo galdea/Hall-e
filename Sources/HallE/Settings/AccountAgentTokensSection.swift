@@ -98,7 +98,8 @@ struct AccountAgentTokensSection: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(t("Account: \(model.ownerLabel)", "Cuenta: \(model.ownerLabel)"))
                 .font(.caption.weight(.medium))
-            Text(AccountMCPScope.explanation)
+            let hasWriteGrant = activeGrants.contains { AccountMCPScope.hasWrite($0.scopes) }
+            Text(AccountMCPScope.explanation(for: hasWriteGrant ? [AccountMCPScope.contextRead, AccountMCPScope.contextWrite] : [AccountMCPScope.contextRead]))
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -143,7 +144,7 @@ struct AccountAgentTokensSection: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(grant.displayName)
-                    Text(AccountMCPScope.isExplainable(grant.scopes) ? t("Read-only", "Solo lectura") : grant.scopes.joined(separator: ", "))
+                    Text(AccountMCPScope.isExplainable(grant.scopes) ? AccountMCPScope.badgeLabel(for: grant.scopes) : grant.scopes.joined(separator: ", "))
                         .font(.caption2)
                         .padding(.horizontal, 6).padding(.vertical, 2)
                         .background(.secondary.opacity(0.15), in: Capsule())

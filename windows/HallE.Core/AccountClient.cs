@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace HallE.Core;
 
@@ -28,6 +29,108 @@ public sealed record SharedMeeting(string MeetingId, string Title, string StartA
 public sealed record SharedMeetings(SharedMeeting[] Meetings);
 public sealed record SharedMeetingDetail(SharedMeeting Meeting);
 public sealed record SignInMethods(bool Google, bool Email);
+public sealed record AccountFeatures(bool AccountDeletion = false, bool LazyTranscripts = false, bool SharedProjects = false, bool IdempotentInvitations = false);
+public sealed record SharedContextState(bool Enabled, Invitation[] Invitations, Membership[] Memberships);
+
+public sealed record ProjectContextProject(string Id, string Name, string? Org = null, string? Role = null, string? HistoricalScope = null);
+public sealed record ProjectContextCounts(int Blocked = 0, int OpenTasks = 0, int CompletedTasks = 0, int ActiveDecisions = 0, int UnverifiedClaims = 0, int Ideas = 0, int PendingReview = 0, int Meetings = 0, int Emails = 0);
+public sealed record ProjectContextCapabilities(bool Read = true, bool Write = false, bool Export = true);
+public sealed record ProjectContextSource(string? Type = null, string? Id = null, string? SegmentId = null, string? OccurredAt = null, string? Quote = null);
+public sealed record ProjectContextTask(
+    string Id,
+    string Title,
+    string? Status = null,
+    string? Priority = null,
+    [property: JsonPropertyName("ownerPersonId")] string? OwnerPersonId = null,
+    string? OwnerName = null,
+    string? DueDate = null,
+    string? InitiativeTag = null,
+    string[]? DependsOn = null,
+    string[]? Blocks = null,
+    string? GithubIssueUrl = null,
+    string? UpdatedAt = null,
+    ProjectContextSource? Source = null);
+public sealed record ProjectContextIdea(
+    string Id,
+    string Title,
+    string? Notes = null,
+    string? Status = null,
+    string? InitiativeTag = null,
+    string? UpdatedAt = null,
+    ProjectContextSource? Source = null);
+public sealed record ProjectContextMeeting(
+    string Id,
+    string Title,
+    string? Date = null,
+    string? Source = null,
+    string[]? Initiatives = null);
+public sealed record ProjectContextEmail(
+    string Id,
+    string? Subject = null,
+    string? Summary = null,
+    string? Date = null,
+    bool? Untrusted = null);
+public sealed record ProjectContextEntity(
+    string Id,
+    string Title,
+    string? Kind = null,
+    string? ArtifactKind = null,
+    string? ClaimStatus = null,
+    string? BodyMd = null,
+    string? SupersedesId = null,
+    string? SupersedesItemId = null,
+    string? AddressesId = null,
+    string? AddressesItemId = null,
+    string[]? VerifiedByIds = null,
+    string? RepoFullName = null,
+    string? SourceRef = null,
+    string? ExcerptQuote = null,
+    bool? Untrusted = null,
+    bool? UntrustedEvidence = null,
+    ProjectContextSource? Source = null);
+public sealed record ProjectContextEntities(
+    ProjectContextTask[]? Tasks = null,
+    ProjectContextEntity[]? Decisions = null,
+    ProjectContextIdea[]? Ideas = null,
+    ProjectContextEntity[]? Evidence = null,
+    ProjectContextEntity[]? Interviews = null,
+    ProjectContextMeeting[]? Meetings = null,
+    ProjectContextEmail[]? Emails = null);
+public sealed record ProjectContextBundle(
+    string? Schema = null,
+    ProjectContextProject? Project = null,
+    string? ProjectId = null,
+    string? ProjectName = null,
+    string? OwnerUserId = null,
+    string? Role = null,
+    string? HistoricalScope = null,
+    int PublicationsCount = 0,
+    bool ImplementationVerified = false,
+    ProjectContextCounts? Counts = null,
+    ProjectContextCapabilities? Capabilities = null,
+    ProjectContextEntities? Entities = null,
+    [property: JsonPropertyName("technical_evidence")] ProjectContextEntity[]? TechnicalEvidence = null,
+    [property: JsonPropertyName("technical_decisions")] ProjectContextEntity[]? TechnicalDecisions = null,
+    [property: JsonPropertyName("stakeholder_interviews")] ProjectContextEntity[]? StakeholderInterviews = null,
+    string? ContextMarkdown = null,
+    string? TasksMarkdown = null,
+    string? DecisionsMarkdown = null,
+    string? ProjectMarkdown = null,
+    Dictionary<string, int>? Truncated = null)
+{
+    public string ResolvedProjectId => ProjectId ?? Project?.Id ?? "";
+    public string ResolvedProjectName => ProjectName ?? Project?.Name ?? "";
+    public string ResolvedRole => Role ?? Project?.Role ?? "guest";
+    public string ResolvedHistoricalScope => HistoricalScope ?? Project?.HistoricalScope ?? "from_join";
+    public bool CanExport => Capabilities?.Export ?? !string.Equals(ResolvedRole, "guest", StringComparison.OrdinalIgnoreCase);
+    public ProjectContextTask[] TaskItems => Entities?.Tasks ?? [];
+    public ProjectContextEntity[] EvidenceItems => Entities?.Evidence ?? TechnicalEvidence ?? [];
+    public ProjectContextEntity[] DecisionItems => Entities?.Decisions ?? TechnicalDecisions ?? [];
+    public ProjectContextIdea[] IdeaItems => Entities?.Ideas ?? [];
+    public ProjectContextEntity[] InterviewItems => Entities?.Interviews ?? StakeholderInterviews ?? [];
+    public ProjectContextMeeting[] MeetingItems => Entities?.Meetings ?? [];
+    public ProjectContextEmail[] EmailItems => Entities?.Emails ?? [];
+}
 
 /// <summary>
 /// Display text for account items. Each screen speaks one language: Spanish when
@@ -55,7 +158,7 @@ public static class AccountLabels
         _ => status ?? ""
     };
 }
-public sealed record AccountSessionInfo(string UserId, double ExpiresAt);
+public sealed record AccountSessionInfo(string UserId, double ExpiresAt, AccountFeatures? Features = null);
 public sealed class AccountHttpException : Exception
 {
     public int Status { get; }
@@ -75,6 +178,7 @@ public sealed class AccountHttpException : Exception
         (202, _) => "Finish signing in in your browser, then enter the 8-digit code.",
         (401, "invalid_confirmation" or "invalid_proof") => "The 8-digit code was incorrect or expired. Check the code and try again.",
         (403, "tester_required") => "This account is not enabled for the pilot.",
+        (403, "shared_projects_disabled") => "Shared projects are not enabled on this account service.",
         (403, _) => "Sign-in was denied.",
         (409 or 410, _) => "This sign-in attempt expired or had too many failed attempts. Start sign-in again.",
         (429, _) => "Too many requests. Wait a few minutes and try again.",
@@ -156,6 +260,25 @@ public sealed class AccountClient : IDisposable
     }
     public async Task AcceptInvitation(string token, string invitationId) { using var response = await Send("POST", "context/invitations/accept", token, new { invitationId = Id(invitationId) }); }
     public async Task<Memberships> SharedProjects(string token) => new((await Read<MembershipPage>("GET", "context/memberships/mine", token)).Memberships);
+    public async Task<SharedContextState> SharedContext(string token, bool sharedProjectsEnabled)
+    {
+        if (!sharedProjectsEnabled) return new SharedContextState(false, [], []);
+        try
+        {
+            var invites = await PendingInvitations(token);
+            var shared = await SharedProjects(token);
+            return new SharedContextState(true, invites.Items, shared.Items);
+        }
+        catch (AccountHttpException ex) when (ex.Status == 403 && ex.ErrorCode == "shared_projects_disabled")
+        {
+            return new SharedContextState(false, [], []);
+        }
+    }
+    public Task<ProjectContextBundle> ProjectBundle(string token, string projectId, string? ownerUserId = null)
+    {
+        var query = string.IsNullOrWhiteSpace(ownerUserId) ? "" : "?ownerUserId=" + Uri.EscapeDataString(ownerUserId.Trim());
+        return Read<ProjectContextBundle>("GET", $"context/projects/{Id(projectId)}/bundle{query}", token);
+    }
     private static string SharedPath(Membership project) => $"context/projects/{Id(project.ProjectId)}/meetings/shared";
     public Task<SharedMeetings> SharedMeetingsFor(string token, Membership project) => Read<SharedMeetings>("GET", SharedPath(project) + "?ownerUserId=" + Uri.EscapeDataString(project.OwnerUserId), token);
     public Task<SharedMeetingDetail> SharedMeetingFor(string token, Membership project, SharedMeeting meeting) => Read<SharedMeetingDetail>("GET", SharedPath(project) + "/" + Id(meeting.MeetingId) + "?ownerUserId=" + Uri.EscapeDataString(project.OwnerUserId), token);

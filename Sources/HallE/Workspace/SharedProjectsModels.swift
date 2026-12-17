@@ -507,6 +507,63 @@ struct CreateEpistemicContextItemRequest: Equatable, Sendable {
     }
 }
 
+struct UpdateEpistemicContextItemRequest: Equatable, Sendable {
+    var ownerUserId: String?
+    var claimStatus: EpistemicClaimStatus?
+    var title: String?
+    var bodyMd: String?
+    var supersedesItemId: String?
+    var addressesItemId: String?
+    var sourceType: String?
+    var sourceId: String?
+    var sourceRef: String?
+    var repoFullName: String?
+    var excerptQuote: String?
+    var untrustedEvidence: Bool?
+    var visibility: EpistemicItemVisibility?
+    var expectedRevision: Int?
+
+    init(
+        ownerUserId: String? = nil,
+        claimStatus: EpistemicClaimStatus? = nil,
+        title: String? = nil,
+        bodyMd: String? = nil,
+        supersedesItemId: String? = nil,
+        addressesItemId: String? = nil,
+        sourceType: String? = nil,
+        sourceId: String? = nil,
+        sourceRef: String? = nil,
+        repoFullName: String? = nil,
+        excerptQuote: String? = nil,
+        untrustedEvidence: Bool? = nil,
+        visibility: EpistemicItemVisibility? = nil,
+        expectedRevision: Int? = nil
+    ) {
+        self.ownerUserId = ownerUserId
+        self.claimStatus = claimStatus
+        self.title = title
+        self.bodyMd = bodyMd
+        self.supersedesItemId = supersedesItemId
+        self.addressesItemId = addressesItemId
+        self.sourceType = sourceType
+        self.sourceId = sourceId
+        self.sourceRef = sourceRef
+        self.repoFullName = repoFullName
+        self.excerptQuote = excerptQuote
+        self.untrustedEvidence = untrustedEvidence
+        self.visibility = visibility
+        self.expectedRevision = expectedRevision
+    }
+}
+
+struct RevokeEpistemicContextItemResponse: Codable, Equatable, Sendable {
+    var ok: Bool
+    var id: String
+    var projectId: String
+    var revokedAt: String
+    var revision: Int
+}
+
 struct ShareGitHubEvidenceRequest: Equatable, Sendable {
     var ownerUserId: String?
     var evidenceId: String?

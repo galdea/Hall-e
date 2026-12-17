@@ -24,6 +24,8 @@ CREATE TABLE IF NOT EXISTS account_project_cards (
     key_entities_json    TEXT NOT NULL DEFAULT '[]',
     disambiguation_hints TEXT NOT NULL DEFAULT '',
     anti_signals_json    TEXT NOT NULL DEFAULT '[]',
+    domains_json         TEXT NOT NULL DEFAULT '[]',
+    aliases_json         TEXT NOT NULL DEFAULT '[]',
     revision             INTEGER NOT NULL DEFAULT 1 CHECK (revision > 0),
     updated_at           TEXT NOT NULL,
     PRIMARY KEY (user_id, project_id),
@@ -65,8 +67,7 @@ CREATE TABLE IF NOT EXISTS meeting_speaker_bindings (
     source        TEXT NOT NULL DEFAULT 'inferred' CHECK (source IN ('inferred', 'user_confirmed')),
     updated_at    TEXT NOT NULL,
     PRIMARY KEY (user_id, meeting_id, speaker_label),
-    FOREIGN KEY (user_id, meeting_id) REFERENCES account_meetings(user_id, id) ON DELETE CASCADE,
-    FOREIGN KEY (user_id, person_id) REFERENCES account_people(user_id, id) ON DELETE SET NULL
+    FOREIGN KEY (user_id, person_id) REFERENCES account_people(user_id, id) ON DELETE NO ACTION
 );
 
 CREATE TABLE IF NOT EXISTS meeting_topic_segments (
@@ -89,8 +90,7 @@ CREATE TABLE IF NOT EXISTS meeting_topic_segments (
     revision                   INTEGER NOT NULL DEFAULT 1 CHECK (revision > 0),
     updated_at                 TEXT NOT NULL,
     PRIMARY KEY (user_id, id),
-    FOREIGN KEY (user_id, meeting_id) REFERENCES account_meetings(user_id, id) ON DELETE CASCADE,
-    FOREIGN KEY (user_id, project_id) REFERENCES account_projects(user_id, id) ON DELETE SET NULL
+    FOREIGN KEY (user_id, project_id) REFERENCES account_projects(user_id, id) ON DELETE NO ACTION
 );
 
 CREATE INDEX IF NOT EXISTS idx_meeting_topic_segments_meeting
@@ -128,7 +128,7 @@ CREATE TABLE IF NOT EXISTS project_tasks (
     revision          INTEGER NOT NULL DEFAULT 1 CHECK (revision > 0),
     PRIMARY KEY (user_id, id),
     FOREIGN KEY (user_id, project_id) REFERENCES account_projects(user_id, id) ON DELETE CASCADE,
-    FOREIGN KEY (user_id, owner_person_id) REFERENCES account_people(user_id, id) ON DELETE SET NULL,
+    FOREIGN KEY (user_id, owner_person_id) REFERENCES account_people(user_id, id) ON DELETE NO ACTION,
     FOREIGN KEY (user_id, source_meeting_id) REFERENCES account_meetings(user_id, id) ON DELETE SET NULL
 );
 

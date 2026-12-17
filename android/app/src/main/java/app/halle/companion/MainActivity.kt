@@ -603,6 +603,8 @@ open class MainActivity : Activity() {
             "sharedProjectSetVisibility" -> setMeetingVisibilityBridge(p)
             "sharedProjectCreateItem" -> createContextItemBridge(p)
             "sharedProjectShareGhEvidence" -> shareGitHubEvidenceBridge(p)
+            "confirmContextSegment" -> confirmContextSegmentBridge(p)
+            "refreshContextSegments" -> refreshContextSegmentsBridge(p)
         }
     }
 
@@ -888,6 +890,59 @@ open class MainActivity : Activity() {
             )
             buildSharedProjectPayload(session, repo, projectId, ownerUserId)
         }) { message("Evidencia técnica compartida.") }
+    }
+
+    private fun confirmContextSegmentBridge(p: JSONObject) {
+        val rawMeetingId = p.optString("meetingId").trim()
+        val targetProjectId = p.optString("targetProjectId").trim()
+        val segmentIds = p.optJSONArray("segmentIds")?.toNonBlankStringList().orEmpty()
+        val initiativeTag = p.optNullableString("initiativeTag")
+        val matchPhrases = p.optJSONArray("matchPhrases")?.toNonBlankStringList().orEmpty()
+        val notes = p.optString("notes")
+        val ownerUserId = p.optNullableString("ownerUserId")
+        background({
+            val session = sessions.current() ?: error("Inicia sesión en tu cuenta de Imba Context.")
+            check(session.scope == launchOwnerScope && launchStamp == sessions.activeStamp()) { "La sesión cambió." }
+            val cal = AccountCalendar(this, session)
+            val meetingId = resolveTranscriptMeetingId(rawMeetingId)
+            val outcome = cal.confirmContextSegment(
+                meetingId = meetingId,
+                targetProjectId = targetProjectId,
+                segmentIds = segmentIds,
+                initiativeTag = initiativeTag,
+                matchPhrases = matchPhrases,
+                notes = notes,
+                ownerUserId = ownerUserId,
+            ) { path, method, body, bytes ->
+                AccountTransport.request(session.origin, path, method, session.token, body, bytes)
+            }
+            val updatedSegments = cal.cachedContextSegments(meetingId) ?: JSONArray()
+            JSONObject(outcome.toString())
+                .put("meetingId", meetingId)
+                .put("rawMeetingId", rawMeetingId)
+                .put("targetProjectId", targetProjectId)
+                .put("segmentIds", JSONArray(segmentIds))
+                .put("segments", updatedSegments)
+        }) { outcome ->
+            result(JSONObject().put("contextSegmentConfirmed", outcome))
+            publish(true)
+            AccountSyncJob.kick(this)
+            message("Contexto confirmado.")
+        }
+    }
+
+    private fun refreshContextSegmentsBridge(p: JSONObject) {
+        val rawMeetingId = p.optString("meetingId").trim()
+        if (rawMeetingId.isEmpty()) return
+        background({
+            val session = sessions.current() ?: error("Inicia sesión en tu cuenta de Imba Context.")
+            check(session.scope == launchOwnerScope && launchStamp == sessions.activeStamp()) { "La sesión cambió." }
+            val cal = AccountCalendar(this, session)
+            val meetingId = resolveTranscriptMeetingId(rawMeetingId)
+            cal.refreshMeetingContextSegments(meetingId) { path, method, body, bytes ->
+                AccountTransport.request(session.origin, path, method, session.token, body, bytes)
+            }
+        }) { publish(true) }
     }
 
     /** Runs store/file work on [io], then [ui] on the UI thread; a failure shows its (Spanish) message. */
@@ -1762,7 +1817,10 @@ open class MainActivity : Activity() {
         all.forEach { row ->
             val localStatus = cal.phoneTranscripts.statusText(row.id)
             val assigned = runCatching { cal.personalTranscriptions.selectedProject(row.id) }.getOrNull()
-            val remoteRow = remoteByMeeting[personalMeetingID(row.id)]
+            val meetingId = personalMeetingID(row.id)
+            val remoteRow = remoteByMeeting[meetingId]
+            val contextSegments = remoteRow?.optJSONArray("contextSegments")?.takeIf { it.length() > 0 }
+                ?: cal.cachedContextSegments(meetingId)
             val hasCloudTranscript = remoteRow?.optJSONArray("recordings")?.objects()?.any {
                 inlineTranscript(it) != null || hasRemoteTranscript(it)
             } == true
@@ -1771,7 +1829,7 @@ open class MainActivity : Activity() {
             val stateLine = if (row.audioAutoDeletedAtMs != null && hasTranscript) AUDIO_AUTO_DELETED_COPY_ES
                 else (localStatus ?: audioStates[row.id])
             val cachedVisibility = if (assigned != null && sharedRepo != null) {
-                sharedRepo.cachedMeetingVisibility(assigned.id.toString(), personalMeetingID(row.id))
+                sharedRepo.cachedMeetingVisibility(assigned.id.toString(), meetingId)
             } else null
             array.put(meetingJSON(row).apply {
                 stateLine?.let { put("accountAudioState", it) }
@@ -1782,6 +1840,7 @@ open class MainActivity : Activity() {
                 // The account project the capture carries, so the record screen can show it as chosen.
                 put("accountProject", assigned?.id?.toString() ?: "")
                 assigned?.let { put("accountProjectName", it.name) }
+                contextSegments?.takeIf { it.length() > 0 }?.let { put("contextSegments", it) }
                 cachedVisibility?.let { vis ->
                     put("visibilityMode", vis.visibilityMode.wire)
                     put("audienceNature", vis.audienceNature.wire)
@@ -1797,8 +1856,11 @@ open class MainActivity : Activity() {
         val direct = cloudAgenda.shown(identity)
         val googleLinks = direct?.events.orEmpty().filter { it.url != null }.associate { it.key to it.booking }
         owner.filterNot { it.capture && it.id in capturesOnPhone }.forEach {
-            val row = if (it.googleKey == null) it.row else JSONObject(it.row.toString())
-                .put("hasMeetingUrl", it.marker != null && googleLinks[it.googleKey] == it.marker)
+            val segments = cal.cachedContextSegments(it.id)
+            val row = if (it.googleKey == null && segments == null) it.row else JSONObject(it.row.toString()).apply {
+                if (it.googleKey != null) put("hasMeetingUrl", it.marker != null && googleLinks[it.googleKey] == it.marker)
+                if (segments != null && segments.length() > 0) put("contextSegments", segments)
+            }
             array.put(row)
         }
         val combined = combineAgenda(owner, direct?.events.orEmpty(), calendar.authorizedRows(events))

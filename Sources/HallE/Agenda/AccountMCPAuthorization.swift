@@ -25,24 +25,60 @@ import Foundation
 //   DELETE /account/v1/mcp-clients/{grantId}       → 204 (404/410 already gone)
 //   session features.mcpOAuth gates all of it.
 
-/// The one scope the coordinator issues. A consent for anything else is not
-/// approved from the Mac, because the sheet could not say what it grants.
+/// Scopes the coordinator issues that the Mac consent sheet can explain.
+/// A consent for anything outside `known` is refused locally.
 enum AccountMCPScope {
     static let contextRead = "context:read"
-    static let known: Set<String> = [contextRead]
+    static let contextWrite = "context:write"
+    static let known: Set<String> = [contextRead, contextWrite]
 
     static func isExplainable(_ scopes: [String]) -> Bool {
         !scopes.isEmpty && Set(scopes).isSubset(of: known)
     }
 
+    static func hasWrite(_ scopes: [String]) -> Bool {
+        scopes.contains(contextWrite)
+    }
+
     static var explanation: String {
-        PublicUICopy.text("Read-only access to your calendar meetings, transcripts and permitted projects.",
-                          "Solo lectura de tus reuniones del calendario, transcripciones y proyectos permitidos.")
+        explanation(for: [contextRead])
     }
 
     static var detailExplanation: String {
-        PublicUICopy.text("It can’t record, edit, share, or delete anything.",
-                          "No puede grabar, editar, compartir ni borrar nada.")
+        detailExplanation(for: [contextRead])
+    }
+
+    static func explanation(for scopes: [String]) -> String {
+        if hasWrite(scopes) {
+            return PublicUICopy.text(
+                "Read and update your calendar meetings, transcripts, and permitted project context.",
+                "Lectura y actualización de tus reuniones del calendario, transcripciones y contexto de proyectos permitidos."
+            )
+        }
+        return PublicUICopy.text(
+            "Read-only access to your calendar meetings, transcripts and permitted projects.",
+            "Solo lectura de tus reuniones del calendario, transcripciones y proyectos permitidos."
+        )
+    }
+
+    static func detailExplanation(for scopes: [String]) -> String {
+        if hasWrite(scopes) {
+            return PublicUICopy.text(
+                "It can create or update tasks, decisions, and project notes. It can’t record or delete your account.",
+                "Puede crear o actualizar tareas, acuerdos y notas de proyectos. No puede grabar ni borrar tu cuenta."
+            )
+        }
+        return PublicUICopy.text(
+            "It can’t record, edit, share, or delete anything.",
+            "No puede grabar, editar, compartir ni borrar nada."
+        )
+    }
+
+    static func badgeLabel(for scopes: [String]) -> String {
+        if hasWrite(scopes) {
+            return PublicUICopy.text("Read & write", "Lectura y escritura")
+        }
+        return PublicUICopy.text("Read-only", "Solo lectura")
     }
 }
 
@@ -198,15 +234,58 @@ enum AccountMCPConsentLink {
         return id
     }
 
-    /// Loopback (any port) or a plain DNS name (optional port); never userinfo, paths or spaces.
-    static func isPlausibleRedirectHost(_ host: String) -> Bool {
+    private static let blockedRedirectSchemes: Set<String> = [
+        "javascript", "data", "file", "vbscript", "about", "blob", "ftp", "mailto", "tel", "ssh"
+    ]
+
+    static func isLoopbackHost(_ host: String) -> Bool {
         let h = host.lowercased()
-        if h.range(of: "^(127\\.0\\.0\\.1|localhost|\\[::1\\]|::1)(:[0-9]{1,5})?$",
-                   options: .regularExpression) != nil {
-            return true
-        }
-        return h.range(of: "^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?)+(:[0-9]{1,5})?$",
+        return h.range(of: "^(127\\.0\\.0\\.1|localhost|\\[::1\\]|::1)(:[0-9]{1,5})?$",
                        options: .regularExpression) != nil
+    }
+
+    /// Loopback (any port), plain DNS name, single-label custom-scheme host (`callback`),
+    /// or safe custom-scheme redirect URI (`halle-mcp://callback`, `cursor://...`, `vscode://...`);
+    /// never userinfo, spaces, dangerous schemes, or raw `host/path` without a scheme.
+    static func isPlausibleRedirectHost(_ host: String) -> Bool {
+        let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+              trimmed.rangeOfCharacter(from: .controlCharacters) == nil else {
+            return false
+        }
+        if trimmed.contains("://") {
+            guard let c = URLComponents(string: trimmed),
+                  c.user == nil, c.password == nil, c.fragment == nil,
+                  let scheme = c.scheme?.lowercased(), !scheme.isEmpty,
+                  !blockedRedirectSchemes.contains(scheme),
+                  let parsedHost = c.host?.lowercased(), !parsedHost.isEmpty else {
+                return false
+            }
+            if scheme == "http" {
+                return isLoopbackHost(parsedHost)
+            }
+            if scheme == "https" {
+                return isLoopbackHost(parsedHost) || isPlainDNSHost(parsedHost)
+            }
+            guard scheme.range(of: "^[a-z][a-z0-9+.-]{1,31}$", options: .regularExpression) != nil else {
+                return false
+            }
+            return isLoopbackHost(parsedHost) || isPlainDNSHost(parsedHost) || isSingleLabelHost(parsedHost)
+        }
+        let h = trimmed.lowercased()
+        if isLoopbackHost(h) { return true }
+        return isPlainDNSHost(h) || isSingleLabelHost(h)
+    }
+
+    private static func isPlainDNSHost(_ h: String) -> Bool {
+        h.range(of: "^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?)+(:[0-9]{1,5})?$",
+                options: .regularExpression) != nil
+    }
+
+    private static func isSingleLabelHost(_ h: String) -> Bool {
+        h.range(of: "^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$",
+                options: .regularExpression) != nil
     }
 }
 
@@ -241,6 +320,11 @@ struct MCPOAuthMetadata: Equatable {
 
     let resource: ProtectedResource
     let server: AuthorizationServer
+
+    var supportsContextWrite: Bool {
+        let scopes = Set((resource.scopes_supported ?? []) + (server.scopes_supported ?? []))
+        return scopes.contains(AccountMCPScope.contextWrite)
+    }
 
     static func validate(resource: ProtectedResource, server: AuthorizationServer, origin: URL) -> Result<MCPOAuthMetadata, Problem> {
         let base = trimmed(origin.absoluteString)
@@ -278,9 +362,17 @@ struct MCPOAuthMetadata: Equatable {
     private static func trimmed(_ s: String) -> String { s.hasSuffix("/") ? String(s.dropLast()) : s }
 
     private static func sameOrigin(_ endpoint: String, _ base: String) -> Bool {
-        guard let url = URL(string: endpoint), url.scheme == "https", url.user == nil,
-              let b = URL(string: base) else { return false }
-        return url.host?.lowercased() == b.host?.lowercased() && (url.port ?? 443) == (b.port ?? 443)
+        guard let url = URL(string: endpoint),
+              let scheme = url.scheme?.lowercased(),
+              let host = url.host?.lowercased(),
+              url.user == nil,
+              let b = URL(string: base),
+              let bScheme = b.scheme?.lowercased(),
+              let bHost = b.host?.lowercased(),
+              scheme == bScheme,
+              scheme == "https" || (scheme == "http" && AccountMCPConsentLink.isLoopbackHost(host)) else { return false }
+        let defaultPort = scheme == "https" ? 443 : 80
+        return host == bHost && (url.port ?? defaultPort) == (b.port ?? defaultPort)
     }
 }
 
@@ -298,7 +390,7 @@ enum AccountMCPOAuthSetup {
     /// Only an origin that is safe on a shell line and in TOML/JSON strings.
     static func endpoint(origin: URL) -> String? {
         let url = AccountAgentSetup.endpoint(origin: origin)
-        return url.range(of: "^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?/mcp$", options: .regularExpression) != nil ? url : nil
+        return url.range(of: "^(?:https://[A-Za-z0-9.-]+|http://(?:127\\.0\\.0\\.1|localhost|\\[::1\\]))(:[0-9]{1,5})?/mcp$", options: .regularExpression) != nil ? url : nil
     }
 
     static func claudeArguments(origin: URL) -> [String]? {
@@ -310,6 +402,13 @@ enum AccountMCPOAuthSetup {
     }
 
     static let codexLoginArguments = ["mcp", "login", serverName, "--scopes", AccountMCPScope.contextRead]
+
+    static func codexLoginArguments(supportsWrite: Bool) -> [String] {
+        let scopeArg = supportsWrite
+            ? "\(AccountMCPScope.contextRead),\(AccountMCPScope.contextWrite)"
+            : AccountMCPScope.contextRead
+        return ["mcp", "login", serverName, "--scopes", scopeArg]
+    }
 
 }
 

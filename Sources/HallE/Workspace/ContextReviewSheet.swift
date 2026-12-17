@@ -643,7 +643,11 @@ struct MeetingFindingsReviewCard: View {
             let wasQueued = isQueuedInBackfill
             refreshBackgroundAnalysisState()
             let status = notification.userInfo?["status"] as? String
-            if status == "analyzed" || (wasQueued && !isQueuedInBackfill) {
+            if Self.shouldReloadFindings(
+                onStateChangeStatus: status,
+                wasQueued: wasQueued,
+                isQueued: isQueuedInBackfill
+            ) {
                 Task { @MainActor in
                     await loadFindings()
                 }
@@ -873,14 +877,17 @@ struct MeetingFindingsReviewCard: View {
             guard isCurrent(identity) else { return }
             findings = response.findings
             segmentsNeedingReview = response.segmentsNeedingReview
-            if analysisState == .review && pendingFindings.isEmpty && pendingSegments.isEmpty {
-                analysisState = .ready
+            let hasServerResults = !response.findings.isEmpty || !response.segmentsNeedingReview.isEmpty
+            reconcileTracker(meetingId: target.meetingId, hasServerResults: hasServerResults)
+            if hasServerResults {
+                analysisErrorMessage = nil
             }
             errorMessage = nil
         } catch ProjectContextClientError.apiError(let status, _) where status == 404 {
             guard isCurrent(identity) else { return }
             findings = []
             segmentsNeedingReview = []
+            analysisState = ImbaBrainAnalysisTracker.shared.state(for: target.meetingId)
             errorMessage = nil
         } catch {
             // Non-blocking: keep the meeting detail usable even if offline or backend not ready.
@@ -967,6 +974,7 @@ struct MeetingFindingsReviewCard: View {
                 if result.ok {
                     findings.removeAll { $0.id == finding.id }
                     selectedProjectByFinding.removeValue(forKey: finding.id)
+                    reconcileTracker(meetingId: target.meetingId, hasServerResults: true)
                 }
             } catch {
                 guard isCurrent(identity) else { return }
@@ -1004,6 +1012,7 @@ struct MeetingFindingsReviewCard: View {
                 )
                 guard isCurrent(identity) else { return }
                 segmentsNeedingReview.removeAll { $0.id == segment.id }
+                reconcileTracker(meetingId: target.meetingId, hasServerResults: true)
                 await loadFindings()
             } catch {
                 guard isCurrent(identity) else { return }
@@ -1040,6 +1049,7 @@ struct MeetingFindingsReviewCard: View {
                 )
                 guard isCurrent(identity) else { return }
                 segmentsNeedingReview.removeAll { $0.id == segment.id }
+                reconcileTracker(meetingId: target.meetingId, hasServerResults: true)
                 await loadFindings()
             } catch {
                 guard isCurrent(identity) else { return }
@@ -1066,5 +1076,28 @@ struct MeetingFindingsReviewCard: View {
             }
             await loadFindings()
         }
+    }
+
+    nonisolated static func shouldReloadFindings(
+        onStateChangeStatus status: String?,
+        wasQueued: Bool,
+        isQueued: Bool
+    ) -> Bool {
+        if status == "reconciled" {
+            return false
+        }
+        return status == "analyzed" || (wasQueued && !isQueued)
+    }
+
+    @MainActor
+    private func reconcileTracker(meetingId: String, hasServerResults: Bool) {
+        let remainingPending = pendingFindings.count + pendingSegments.count
+        ImbaBrainAnalysisTracker.shared.reconcile(
+            meetingId: meetingId,
+            hasServerResults: hasServerResults,
+            pendingCount: remainingPending,
+            needsUserConfirmation: !pendingSegments.isEmpty || !pendingFindings.isEmpty
+        )
+        analysisState = ImbaBrainAnalysisTracker.shared.state(for: meetingId)
     }
 }

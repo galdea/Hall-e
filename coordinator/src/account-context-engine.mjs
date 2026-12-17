@@ -4,6 +4,16 @@
 // and decisions, and gates ambiguous/new-project routing behind user confirmation.
 
 import { resolveAuthorizedProjectCorpus } from "./imba-authz.mjs";
+import { applyVersionedMutation } from "./imba-sync.mjs";
+
+function safeJsonParse(raw, fallback = null) {
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return fallback;
+  }
+}
 
 export const AUTO_ROUTE_CONFIDENCE_THRESHOLD = 0.80;
 export const DEFAULT_MISTRAL_BASE_URL = "https://api.mistral.ai/v1";
@@ -190,10 +200,22 @@ export function extractJsonObject(rawText) {
     return JSON.parse(text);
   } catch {
     const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
-    if (fenced) return JSON.parse(fenced[1].trim());
+    if (fenced) {
+      try {
+        return JSON.parse(fenced[1].trim());
+      } catch {
+        // Fall through to brace slicing
+      }
+    }
     const first = text.indexOf("{");
     const last = text.lastIndexOf("}");
-    if (first >= 0 && last > first) return JSON.parse(text.slice(first, last + 1));
+    if (first >= 0 && last > first) {
+      try {
+        return JSON.parse(text.slice(first, last + 1));
+      } catch {
+        // Fall through to invalid_json_model_response
+      }
+    }
     throw new Error("invalid_json_model_response");
   }
 }
@@ -209,6 +231,7 @@ export async function callOpenAICompatibleJSON({
   userPrompt,
   temperature = 0.1,
   maxTokens = 3000,
+  timeoutMs = 30_000,
   fetchImpl = fetch,
 }) {
   if (!apiKey) throw new Error("missing_llm_api_key");
@@ -219,6 +242,7 @@ export async function callOpenAICompatibleJSON({
       "Authorization": `Bearer ${apiKey}`,
       "Content-Type": "application/json",
     },
+    signal: AbortSignal.timeout(timeoutMs),
     body: JSON.stringify({
       model,
       temperature,
@@ -252,11 +276,12 @@ export async function callOpenAICompatibleJSON({
 export function buildCatalogPromptContext(projects = [], people = [], activeProjectStates = {}) {
   const projectLines = projects.map(p => {
     const org = p.organizationName ? ` [Org: ${p.organizationName}]` : "";
+    const domains = (p.domains ?? []).slice(0, 8).join(", ");
     const aliases = (p.aliases ?? []).slice(0, 10).join(", ");
     const entities = (p.keyEntities ?? []).slice(0, 10).join(", ");
     const summary = p.summary ? ` — ${p.summary}` : "";
     const hints = p.disambiguationHints ? ` (Pista: ${p.disambiguationHints})` : "";
-    return `- id="${p.id}" | nombre="${p.name}"${org}${summary}${entities ? ` | entidades: ${entities}` : ""}${aliases ? ` | aliases: ${aliases}` : ""}${hints}`;
+    return `- id="${p.id}" | nombre="${p.name}"${org}${summary}${domains ? ` | dominios: ${domains}` : ""}${entities ? ` | entidades: ${entities}` : ""}${aliases ? ` | aliases: ${aliases}` : ""}${hints}`;
   });
 
   const peopleLines = people.map(person => {
@@ -270,22 +295,26 @@ export function buildCatalogPromptContext(projects = [], people = [], activeProj
     const summary = summarizeProjectState(activeProjectStates?.[p.id]);
     if (summary) stateLines.push(`- id="${p.id}" | ${summary}`);
   }
-  const stateBlock = stateLines.length
-    ? [
-      "",
-      "ESTADO VIGENTE POR PROYECTO (D=decisión vigente, T=tarea abierta; úsalo para detectar contradicciones y evitar duplicados; una reunión multi-proyecto o Unclassified puede tocar cualquiera):",
-      ...stateLines,
-    ]
-    : [];
 
-  return [
-    "PROYECTOS CONOCIDOS:",
+  const sections = [
+    "<catalog>",
+    "## Proyectos conocidos",
     projectLines.length ? projectLines.join("\n") : "(sin proyectos registrados)",
-    ...stateBlock,
     "",
-    "PERSONAS Y ROLES CONOCIDOS:",
+    "## Personas y roles conocidos",
     peopleLines.length ? peopleLines.join("\n") : "(sin personas registradas)",
-  ].join("\n");
+    "</catalog>",
+  ];
+  if (stateLines.length) {
+    sections.push(
+      "",
+      "<active_state>",
+      "Estado vigente por proyecto ([DEC:id]=decisión vigente, [TASK:id]=tarea abierta; úsalo para detectar contradicciones y evitar duplicados):",
+      ...stateLines,
+      "</active_state>",
+    );
+  }
+  return sections.join("\n");
 }
 
 const SEGMENTATION_SYSTEM_PROMPT = `Eres el Motor de Contexto IA de Imba-Context.
@@ -304,7 +333,7 @@ REGLAS CRÍTICAS:
    - "tasks": tareas concretas y priorizadas (con dueño, prioridad high/medium/low y "depends_on": lista de dependencias/bloqueadores si depende de otra tarea, persona o cliente). Incluye cita corta literal en source_quote.
 8. Si recibes REUNIONES AGENDADAS CERCANAS, evalúa si la llamada corresponde a alguna de ellas. REGLA ESTRICTA: la cercanía horaria por sí sola JAMÁS autoriza vincular una llamada (podría ser una llamada personal 1 minuto antes). Solo propón "matched_scheduled_meeting.dedup_key" cuando exista evidencia sustantiva verificable en el contenido (participantes/nombres reales, contexto del proyecto, tema específico o nombre de contacto/grupo coincidente).
 
-8. Respeta correcciones y negaciones. Conserva la condición completa en la cita. Si hay solapamiento o no sabes quién se responsabiliza, usa owner vacío. No deduzcas un compromiso de una posibilidad.
+9. Respeta correcciones y negaciones. Conserva la condición completa en la cita. Si hay solapamiento o no sabes quién se responsabiliza, usa owner vacío. No deduzcas un compromiso de una posibilidad.
 ESQUEMA JSON EXACTO REQUERIDO:
 {
   "banter_ratio": 0.0,
@@ -599,6 +628,9 @@ export async function analyzeMeetingTranscript({
     ].join("\n")
     : null;
 
+  const deadlineMs = Math.max(5_000, Number(llmConfig.deadlineMs ?? 75_000));
+  const deadlineAt = Date.now() + deadlineMs;
+
   const titleLine = isGenericCallTitle(meeting.title)
     ? `- Título actual: (título genérico de llamada "${meeting.title || ""}" — NO usar como señal léxica de proyecto)`
     : `- Título actual: ${meeting.title || "(sin título)"}`;
@@ -623,6 +655,10 @@ export async function analyzeMeetingTranscript({
       chunk.text,
     ].filter(Boolean).join("\n");
 
+    const remainingMs = deadlineAt - Date.now();
+    if (remainingMs <= 1_500) {
+      throw new Error("analysis_deadline_exceeded");
+    }
     const { data, usage, model } = await callOpenAICompatibleJSON({
       apiKey: llmConfig.apiKey,
       baseUrl: llmConfig.baseUrl ?? DEFAULT_MISTRAL_BASE_URL,
@@ -631,6 +667,7 @@ export async function analyzeMeetingTranscript({
       userPrompt,
       temperature: llmConfig.temperature ?? 0.1,
       maxTokens: llmConfig.maxTokens ?? 3000,
+      timeoutMs: Math.min(30_000, remainingMs),
       fetchImpl,
     });
     if (!Array.isArray(data?.segments)) throw new Error("invalid_analysis_schema");
@@ -766,14 +803,41 @@ const ENGINE_OWNED_GUARD = "(updated_by IS NULL OR updated_by LIKE 'system:%' OR
 
 const contextSchemaChecked = new WeakMap();
 const inFlightContextSchemaChecks = new WeakMap();
+const segmentsRequireMeetingRowMap = new WeakMap();
+
+export class SchemaMigrationError extends Error {
+  constructor(stage, code, message = code) {
+    super(message);
+    this.name = "SchemaMigrationError";
+    this.stage = stage;
+    this.code = code;
+    this.status = 503;
+  }
+}
 
 function isDuplicateColumnError(error) {
   return /duplicate column name/i.test(String(error?.message ?? error ?? ""));
 }
 
+async function hasAccountMeetingsForeignKey(db, tableName) {
+  const { results } = await db.prepare(`PRAGMA foreign_key_list(${tableName})`).all();
+  return Boolean((results ?? []).some(fk => String(fk?.table ?? "").toLowerCase() === "account_meetings"));
+}
+
+function extractIndexOrTriggerName(sql) {
+  const m = String(sql ?? "").match(/CREATE\s+(?:UNIQUE\s+)?(?:INDEX|TRIGGER)\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:"([^"]+)"|([a-zA-Z0-9_]+))/i);
+  return m ? (m[1] || m[2] || "").toLowerCase() : "";
+}
+
+function ensureIfNotExistsDdl(sql) {
+  return String(sql ?? "")
+    .replace(/^(\s*CREATE\s+(?:UNIQUE\s+)?INDEX\s+)(?!IF\s+NOT\s+EXISTS\b)/i, "$1IF NOT EXISTS ")
+    .replace(/^(\s*CREATE\s+TRIGGER\s+)(?!IF\s+NOT\s+EXISTS\b)/i, "$1IF NOT EXISTS ");
+}
+
 /**
  * Idempotently bring older/partial DDL up to the ontology schema. Safe to call repeatedly.
- * Returns { ok, findings } capabilities.
+ * Returns { ok, findings, error? } capabilities.
  */
 export async function ensureContextOntologySchema(db) {
   if (contextSchemaChecked.has(db)) return contextSchemaChecked.get(db);
@@ -791,13 +855,99 @@ export async function ensureContextOntologySchema(db) {
   }
 }
 
+async function rebuildTableAtomically(db, {
+  tableName,
+  createTableDdl,
+  columns,
+  indexDdls = [],
+  existingColumns = null,
+}) {
+  const stagingTableName = `${tableName}__v2`;
+  const createStagingSql = createTableDdl.replace(
+    new RegExp(`CREATE\\s+TABLE\\s+IF\\s+NOT\\s+EXISTS\\s+${tableName}\\b`, "i"),
+    `CREATE TABLE IF NOT EXISTS ${stagingTableName}`,
+  );
+  const copyCols = existingColumns
+    ? columns.filter(col => existingColumns.has(col))
+    : columns;
+  if (copyCols.length === 0) {
+    throw new SchemaMigrationError(tableName, "migration_no_common_columns", `No copyable columns for ${tableName}`);
+  }
+  const colList = copyCols.join(", ");
+  const copySql = `INSERT INTO ${stagingTableName} (${colList}) SELECT ${colList} FROM ${tableName}`;
+
+  const seenExtraNames = new Set(indexDdls.map(extractIndexOrTriggerName).filter(Boolean));
+  const { results: extras = [] } = await db.prepare(
+    `SELECT type, name, sql FROM sqlite_master WHERE tbl_name = '${tableName}' AND type IN ('index', 'trigger') AND sql IS NOT NULL`
+  ).all();
+  const preservedDdls = [];
+  for (const row of extras) {
+    const name = String(row?.name ?? "").toLowerCase();
+    if (!name || seenExtraNames.has(name)) continue;
+    seenExtraNames.add(name);
+    preservedDdls.push(ensureIfNotExistsDdl(row.sql));
+  }
+
+  const preCountRows = await db.prepare(`SELECT COUNT(*) AS cnt FROM ${tableName}`).all();
+  const preCount = Number(preCountRows?.results?.[0]?.cnt ?? 0);
+  const swapSqls = [
+    `DELETE FROM ${stagingTableName}`,
+    copySql,
+    `DROP TABLE ${tableName}`,
+    `ALTER TABLE ${stagingTableName} RENAME TO ${tableName}`,
+    ...indexDdls,
+    ...preservedDdls,
+  ];
+
+  // Create staging table idempotently before preparing the swap.
+  await db.prepare(`DROP TABLE IF EXISTS ${stagingTableName}`).run();
+  await db.prepare(createStagingSql).run();
+
+  let batchStmts = null;
+  if (typeof db.batch === "function") {
+    try {
+      // Real Cloudflare D1 prepares lazily and runs all statements atomically in one transaction.
+      batchStmts = swapSqls.map(sql => db.prepare(sql));
+    } catch {
+      // Eager-prepare SQLite harnesses reject ALTER RENAME before DROP executes.
+      batchStmts = null;
+    }
+  }
+  if (batchStmts) {
+    try {
+      await db.batch(batchStmts);
+    } catch (error) {
+      throw new SchemaMigrationError(tableName, "atomic_migration_failed", String(error?.message ?? error));
+    }
+  } else if (typeof db.exec === "function") {
+    try {
+      await db.exec(`BEGIN IMMEDIATE;\n${swapSqls.join(";\n")};\nCOMMIT;`);
+    } catch (error) {
+      try { await db.exec("ROLLBACK;"); } catch { /* ignore */ }
+      throw new SchemaMigrationError(tableName, "atomic_migration_failed", String(error?.message ?? error));
+    }
+  } else {
+    throw new SchemaMigrationError(tableName, "atomic_migration_unavailable", `Atomic rebuild unavailable for ${tableName}`);
+  }
+
+  const postCountRows = await db.prepare(`SELECT COUNT(*) AS cnt FROM ${tableName}`).all();
+  const postCount = Number(postCountRows?.results?.[0]?.cnt ?? -1);
+  if (postCount !== preCount) {
+    throw new SchemaMigrationError(
+      tableName,
+      "migration_row_count_mismatch",
+      `Row count mismatch rebuilding ${tableName}: ${preCount} -> ${postCount}`,
+    );
+  }
+}
+
 async function runContextOntologySchemaMigration(db) {
   const caps = { ok: false, findings: false };
   const columnsOf = async table => {
     const { results } = await db.prepare(`PRAGMA table_info(${table})`).all();
     return new Set((results ?? []).map(r => r.name));
   };
-  const additions = {
+  const requiredAdditions = {
     project_decisions: [
       ["source_quote", "TEXT NOT NULL DEFAULT ''"],
       ["claim_status", "TEXT NOT NULL DEFAULT 'confirmed'"],
@@ -815,8 +965,14 @@ async function runContextOntologySchemaMigration(db) {
       ["origin_kind", "TEXT NOT NULL DEFAULT 'meeting'"],
     ],
   };
+  const optionalAdditions = {
+    account_project_cards: [
+      ["domains_json", "TEXT NOT NULL DEFAULT '[]'"],
+      ["aliases_json", "TEXT NOT NULL DEFAULT '[]'"],
+    ],
+  };
   try {
-    for (const [table, cols] of Object.entries(additions)) {
+    for (const [table, cols] of Object.entries(requiredAdditions)) {
       const existing = await columnsOf(table);
       if (existing.size === 0) throw new Error(`missing table ${table}`);
       for (const [name, ddl] of cols) {
@@ -829,6 +985,89 @@ async function runContextOntologySchemaMigration(db) {
         }
       }
     }
+    for (const [table, cols] of Object.entries(optionalAdditions)) {
+      const existing = await columnsOf(table);
+      if (existing.size === 0) continue;
+      for (const [name, ddl] of cols) {
+        if (!existing.has(name)) {
+          try {
+            await db.prepare(`ALTER TABLE ${table} ADD COLUMN ${name} ${ddl}`).run();
+          } catch (error) {
+            if (!isDuplicateColumnError(error)) throw error;
+          }
+        }
+      }
+    }
+    const speakerBindingsDdl = `CREATE TABLE IF NOT EXISTS meeting_speaker_bindings (
+      user_id       TEXT NOT NULL,
+      meeting_id    TEXT NOT NULL,
+      speaker_label TEXT NOT NULL,
+      person_id     TEXT,
+      display_name  TEXT NOT NULL,
+      confidence    REAL NOT NULL DEFAULT 0.0 CHECK (confidence >= 0.0 AND confidence <= 1.0),
+      source        TEXT NOT NULL DEFAULT 'inferred' CHECK (source IN ('inferred', 'user_confirmed')),
+      updated_at    TEXT NOT NULL,
+      PRIMARY KEY (user_id, meeting_id, speaker_label),
+      FOREIGN KEY (user_id, person_id) REFERENCES account_people(user_id, id) ON DELETE NO ACTION
+    )`;
+    const topicSegmentsDdl = `CREATE TABLE IF NOT EXISTS meeting_topic_segments (
+      user_id                    TEXT NOT NULL,
+      id                         TEXT NOT NULL,
+      meeting_id                 TEXT NOT NULL,
+      ordinal                    INTEGER NOT NULL CHECK (ordinal >= 0),
+      start_ms                   INTEGER,
+      end_ms                     INTEGER,
+      segment_kind               TEXT NOT NULL CHECK (segment_kind IN ('project_topic', 'banter', 'logistics', 'unassigned')),
+      project_id                 TEXT,
+      initiative_tag             TEXT,
+      suggested_new_project_name TEXT,
+      confidence                 REAL NOT NULL DEFAULT 0.0 CHECK (confidence >= 0.0 AND confidence <= 1.0),
+      routing_status             TEXT NOT NULL DEFAULT 'needs_review'
+        CHECK (routing_status IN ('auto_assigned', 'needs_review', 'user_confirmed', 'dismissed')),
+      title                      TEXT NOT NULL DEFAULT '',
+      summary                    TEXT NOT NULL DEFAULT '',
+      clean_excerpt_md           TEXT NOT NULL DEFAULT '',
+      revision                   INTEGER NOT NULL DEFAULT 1 CHECK (revision > 0),
+      updated_at                 TEXT NOT NULL,
+      PRIMARY KEY (user_id, id),
+      FOREIGN KEY (user_id, project_id) REFERENCES account_projects(user_id, id) ON DELETE NO ACTION
+    )`;
+    if (await hasAccountMeetingsForeignKey(db, "meeting_speaker_bindings")) {
+      await rebuildTableAtomically(db, {
+        tableName: "meeting_speaker_bindings",
+        createTableDdl: speakerBindingsDdl,
+        columns: ["user_id", "meeting_id", "speaker_label", "person_id", "display_name", "confidence", "source", "updated_at"],
+        existingColumns: await columnsOf("meeting_speaker_bindings"),
+      });
+    }
+    if (await hasAccountMeetingsForeignKey(db, "meeting_topic_segments")) {
+      await rebuildTableAtomically(db, {
+        tableName: "meeting_topic_segments",
+        createTableDdl: topicSegmentsDdl,
+        columns: [
+          "user_id", "id", "meeting_id", "ordinal", "start_ms", "end_ms", "segment_kind",
+          "project_id", "initiative_tag", "suggested_new_project_name", "confidence", "routing_status",
+          "title", "summary", "clean_excerpt_md", "revision", "updated_at",
+        ],
+        existingColumns: await columnsOf("meeting_topic_segments"),
+        indexDdls: [
+          "CREATE INDEX IF NOT EXISTS idx_meeting_topic_segments_meeting ON meeting_topic_segments(user_id, meeting_id, ordinal)",
+          "CREATE INDEX IF NOT EXISTS idx_meeting_topic_segments_project ON meeting_topic_segments(user_id, project_id, routing_status)",
+        ],
+      });
+    }
+    const stillHasMeetingFk =
+      (await hasAccountMeetingsForeignKey(db, "meeting_topic_segments")) ||
+      (await hasAccountMeetingsForeignKey(db, "meeting_speaker_bindings"));
+    segmentsRequireMeetingRowMap.set(db, stillHasMeetingFk);
+    if (stillHasMeetingFk) {
+      throw new SchemaMigrationError(
+        "meeting_topic_segments",
+        "fk_cleanup_incomplete",
+        "account_meetings foreign key still present after rebuild",
+      );
+    }
+
     const findingsTableDdl = `CREATE TABLE IF NOT EXISTS meeting_findings (
       id TEXT NOT NULL, user_id TEXT NOT NULL, meeting_id TEXT NOT NULL, segment_id TEXT, project_id TEXT,
       kind TEXT NOT NULL CHECK (kind IN ('decision', 'task', 'idea')),
@@ -844,52 +1083,31 @@ async function runContextOntologySchemaMigration(db) {
     ).all();
     const existingMfSql = String(mfMeta?.[0]?.sql ?? "");
     if (existingMfSql && /\bCHECK\b/i.test(existingMfSql) && !/'dismissed'/i.test(existingMfSql)) {
-      const createStagingSql = findingsTableDdl.replace(
-        "CREATE TABLE IF NOT EXISTS meeting_findings",
-        "CREATE TABLE IF NOT EXISTS meeting_findings__v2",
-      );
-      const copySql = `INSERT INTO meeting_findings__v2 (
-        id, user_id, meeting_id, segment_id, project_id, kind, title, detail_text, source_quote,
-        quote_verified, claim_status, routing_confidence, supersedes_decision_id, promoted_entity_id,
-        payload_json, created_at, updated_at
-      ) SELECT
-        id, user_id, meeting_id, segment_id, project_id, kind, title, detail_text, source_quote,
-        quote_verified, claim_status, routing_confidence, supersedes_decision_id, promoted_entity_id,
-        payload_json, created_at, updated_at
-      FROM meeting_findings`;
-      const swapSqls = [
-        "DELETE FROM meeting_findings__v2",
-        copySql,
-        "DROP TABLE meeting_findings",
-        "ALTER TABLE meeting_findings__v2 RENAME TO meeting_findings",
-        "CREATE INDEX IF NOT EXISTS idx_meeting_findings_meeting ON meeting_findings(user_id, meeting_id)",
-        "CREATE INDEX IF NOT EXISTS idx_meeting_findings_project_claim ON meeting_findings(user_id, project_id, claim_status)",
-      ];
-      // Create staging table idempotently before preparing the swap.
-      await db.prepare(createStagingSql).run();
-      let batchStmts = null;
-      if (typeof db.batch === "function") {
-        try {
-          // Real Cloudflare D1 prepares lazily and runs all 6 statements atomically in one transaction.
-          batchStmts = swapSqls.map(sql => db.prepare(sql));
-        } catch {
-          // Eager-prepare SQLite harnesses reject ALTER RENAME before DROP executes.
-          batchStmts = null;
-        }
-      }
-      if (batchStmts) {
-        await db.batch(batchStmts);
-      } else {
-        for (const sql of swapSqls) await db.prepare(sql).run();
-      }
+      await rebuildTableAtomically(db, {
+        tableName: "meeting_findings",
+        createTableDdl: findingsTableDdl,
+        columns: [
+          "id", "user_id", "meeting_id", "segment_id", "project_id", "kind", "title", "detail_text", "source_quote",
+          "quote_verified", "claim_status", "routing_confidence", "supersedes_decision_id", "promoted_entity_id",
+          "payload_json", "created_at", "updated_at",
+        ],
+        existingColumns: await columnsOf("meeting_findings"),
+        indexDdls: [
+          "CREATE INDEX IF NOT EXISTS idx_meeting_findings_meeting ON meeting_findings(user_id, meeting_id)",
+          "CREATE INDEX IF NOT EXISTS idx_meeting_findings_project_claim ON meeting_findings(user_id, project_id, claim_status)",
+        ],
+      });
     } else {
       await db.prepare("CREATE INDEX IF NOT EXISTS idx_meeting_findings_meeting ON meeting_findings(user_id, meeting_id)").run();
       await db.prepare("CREATE INDEX IF NOT EXISTS idx_meeting_findings_project_claim ON meeting_findings(user_id, project_id, claim_status)").run();
     }
     caps.ok = true;
     caps.findings = true;
-  } catch {
+  } catch (error) {
     caps.ok = false;
+    caps.error = error instanceof SchemaMigrationError
+      ? { stage: error.stage, code: error.code, message: error.message }
+      : { stage: "schema_migration", code: "schema_migration_failed", message: String(error?.message ?? error) };
   }
   return caps;
 }
@@ -1080,10 +1298,36 @@ export function applyOntologyPostChecks(analysis, { transcriptText = null, activ
 }
 
 function summarizeProjectState(state, maxChars = 800) {
-  const decisions = (state?.decisions ?? []).slice(0, 8).map(d => `D: ${String(d.decision ?? d.title ?? "").replace(/\s+/g, " ").trim().slice(0, 140)}`);
-  const tasks = (state?.tasks ?? []).slice(0, 8).map(t => `T: ${String(t.title ?? "").replace(/\s+/g, " ").trim().slice(0, 100)}${t.status ? ` [${t.status}]` : ""}`);
+  const decisions = (state?.decisions ?? []).slice(0, 8).map(d => {
+    const tag = d.id ? `[DEC:${d.id}]` : "D:";
+    return `${tag} ${String(d.decision ?? d.title ?? "").replace(/\s+/g, " ").trim().slice(0, 140)}`;
+  });
+  const tasks = (state?.tasks ?? []).slice(0, 8).map(t => {
+    const tag = t.id ? `[TASK:${t.id}]` : "T:";
+    return `${tag} ${String(t.title ?? "").replace(/\s+/g, " ").trim().slice(0, 100)}${t.status ? ` [${t.status}]` : ""}`;
+  });
   const joined = [...decisions, ...tasks].join(" | ");
   return joined.length > maxChars ? `${joined.slice(0, maxChars - 1)}…` : joined;
+}
+
+function shortProjectHash(projectId) {
+  let h = 2166136261;
+  const s = String(projectId || "");
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(36).slice(0, 6);
+}
+
+function isEngineOwnedActor(updatedBy) {
+  if (updatedBy == null) return true;
+  const s = String(updatedBy);
+  return s.startsWith("system:") || s.startsWith("llm:") || s.startsWith("context_engine:") || s.startsWith("halle_ai");
+}
+
+function escapeSqlLike(value) {
+  return String(value ?? "").replace(/[\\%_]/g, "\\$&");
 }
 
 /**
@@ -1103,24 +1347,52 @@ export async function persistMeetingAnalysis(db, userId, meetingId, analysis, {
   const caps = await ensureContextOntologySchema(db);
   const actor = `${actorType}:${actorName}`;
 
+  const { results: ownedProjectRows = [] } = await db.prepare(
+    "SELECT id FROM account_projects WHERE user_id = ?"
+  ).bind(userId).all();
+  const ownedProjectIds = new Set(ownedProjectRows.map(r => r.id));
+
+  const normalizedSegments = (analysis.segments ?? []).map(seg => {
+    if (seg?.project_id && !ownedProjectIds.has(seg.project_id)) {
+      return {
+        ...seg,
+        project_id: null,
+        routing_status: "needs_review",
+        suggested_new_project_name: seg.suggested_new_project_name || seg.project_id,
+      };
+    }
+    return seg;
+  });
+  const effectiveAnalysis = { ...analysis, segments: normalizedSegments };
+
   // Strict mode: post-checks requested (transcript given) or candidates already stamped upstream.
-  const alreadyStamped = (analysis.segments ?? []).some(seg =>
+  const alreadyStamped = normalizedSegments.some(seg =>
     [...(seg.tasks ?? []), ...(seg.decisions ?? []), ...(seg.ideas ?? [])].some(i => i.claim_status));
   const strict = typeof transcriptText === "string" || alreadyStamped;
-  if (strict && !caps.ok) throw new Error("analysis_schema_unavailable");
+  if (strict && !caps.ok) {
+    if (caps.error) throw new SchemaMigrationError(caps.error.stage, caps.error.code, caps.error.message);
+    throw new Error("analysis_schema_unavailable");
+  }
   if (strict && typeof transcriptText === "string") {
     let states = activeProjectStates;
     if (!states) {
       states = {};
-      const projectIds = [...new Set((analysis.segments ?? []).map(s => s.project_id).filter(Boolean))];
+      const projectIds = [...new Set(normalizedSegments.map(s => s.project_id).filter(Boolean))];
       for (const pid of projectIds) {
-        const { results } = await db.prepare(
-          "SELECT id, decision FROM project_decisions WHERE user_id=? AND project_id=? AND claim_status='confirmed' AND (source_meeting_id IS NULL OR source_meeting_id<>?)"
+        const { results: rawDecisions } = await db.prepare(
+          "SELECT id, decision, source_segment_id FROM project_decisions WHERE user_id=? AND project_id=? AND claim_status='confirmed' AND (source_meeting_id IS NULL OR source_meeting_id<>?)"
         ).bind(userId, pid, meetingId).all();
-        states[pid] = { decisions: results ?? [] };
+        const ownDecPrefix = `dec_${meetingId}_`;
+        const ownSegPrefix = `seg_${meetingId}_`;
+        states[pid] = {
+          decisions: (rawDecisions ?? []).filter(d =>
+            !String(d.id || "").startsWith(ownDecPrefix) &&
+            !String(d.source_segment_id || "").startsWith(ownSegPrefix)
+          ),
+        };
       }
     }
-    applyOntologyPostChecks(analysis, { transcriptText, activeProjectStates: states });
+    applyOntologyPostChecks(effectiveAnalysis, { transcriptText, activeProjectStates: states });
   }
 
   const { results: existingMeetingRow } = await db.prepare(
@@ -1128,10 +1400,36 @@ export async function persistMeetingAnalysis(db, userId, meetingId, analysis, {
   ).bind(userId, meetingId).all();
   const meetingExists = (existingMeetingRow ?? []).length > 0;
   const sourceMeetingId = meetingExists ? meetingId : null;
+  const persistSegments = meetingExists || segmentsRequireMeetingRowMap.get(db) === false;
+
+  const segLikePattern = `seg_${escapeSqlLike(meetingId)}_%`;
+  const loadExistingEntitiesForMeeting = async table => {
+    const { results = [] } = await db.prepare(
+      `SELECT id, project_id, updated_by, source_segment_id FROM ${table} WHERE user_id = ? AND (source_meeting_id = ? OR source_segment_id LIKE ? ESCAPE '\\')`
+    ).bind(userId, meetingId, segLikePattern).all();
+    return new Map(results.map(r => [r.id, r]));
+  };
+  const existingMeetingTasks = await loadExistingEntitiesForMeeting("project_tasks");
+  const existingMeetingDecisions = await loadExistingEntitiesForMeeting("project_decisions");
+  const existingMeetingIdeas = await loadExistingEntitiesForMeeting("project_ideas");
+  const resolveSlotId = async (table, existingMap, baseId, pid) => {
+    let existing = existingMap.get(baseId);
+    if (!existing) {
+      existing = await db.prepare(
+        `SELECT id, project_id, updated_by FROM ${table} WHERE user_id = ? AND id = ?`
+      ).bind(userId, baseId).first();
+      if (existing) existingMap.set(baseId, existing);
+    }
+    if (!existing || existing.project_id === pid) return baseId;
+    return `${baseId}__p_${shortProjectHash(pid)}`;
+  };
+  const keptTaskIds = new Set();
+  const keptDecisionIds = new Set();
+  const keptIdeaIds = new Set();
 
   // Human-confirmed segments are immutable: never deleted, never overwritten.
   const confirmedSegments = new Map();
-  if (meetingExists) {
+  if (persistSegments) {
     const { results: confirmedRows } = await db.prepare(
       "SELECT id, project_id FROM meeting_topic_segments WHERE user_id=? AND meeting_id=? AND routing_status='user_confirmed'"
     ).bind(userId, meetingId).all();
@@ -1162,7 +1460,7 @@ export async function persistMeetingAnalysis(db, userId, meetingId, analysis, {
       SELECT f.id FROM meeting_findings f WHERE f.user_id=? AND f.meeting_id=?
       AND (f.claim_status='dismissed' OR EXISTS (
         SELECT 1 FROM context_mutation_audit a WHERE a.user_id=f.user_id
-        AND a.entity_type='meeting_finding' AND a.entity_id=f.id AND a.actor_type='user'
+        AND a.entity_type='meeting_finding' AND a.entity_id=f.id AND a.actor_type IN ('user', 'mcp_agent')
       ))`).bind(userId, meetingId).all();
     for (const row of results ?? []) reviewed.add(row.id);
   }
@@ -1202,10 +1500,10 @@ export async function persistMeetingAnalysis(db, userId, meetingId, analysis, {
     findingsSaved++;
   };
 
-  for (const seg of analysis.segments ?? []) {
+  for (const seg of normalizedSegments) {
     const segId = idFor("seg", seg.ordinal);
     const confirmed = confirmedSegments.get(segId);
-    if (meetingExists && !confirmed) {
+    if (persistSegments && !confirmed) {
       statements.push(
         db.prepare(`
           INSERT INTO meeting_topic_segments(
@@ -1214,9 +1512,9 @@ export async function persistMeetingAnalysis(db, userId, meetingId, analysis, {
             title, summary, clean_excerpt_md, revision, updated_at
           ) VALUES (?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
         `).bind(
-          userId, segId, meetingId, seg.ordinal, seg.segment_kind,
-          seg.project_id, seg.initiative_tag ?? null, seg.suggested_new_project_name, seg.confidence, seg.routing_status,
-          seg.title, seg.summary, seg.clean_excerpt_md, now
+          userId, segId, meetingId, seg.ordinal ?? 0, seg.segment_kind ?? "project_topic",
+          seg.project_id ?? null, seg.initiative_tag ?? null, seg.suggested_new_project_name ?? null, seg.confidence ?? 0, seg.routing_status ?? "needs_review",
+          seg.title ?? "", seg.summary ?? "", seg.clean_excerpt_md ?? "", now
         )
       );
     }
@@ -1248,9 +1546,15 @@ export async function persistMeetingAnalysis(db, userId, meetingId, analysis, {
       continue;
     }
 
-    const { results: existingTasks } = await db.prepare(
-      "SELECT id, title, status FROM project_tasks WHERE user_id=? AND project_id=? AND status IN ('open', 'in_progress', 'blocked')"
-    ).bind(userId, pid).all();
+    const { results: rawExistingTasks } = await db.prepare(
+      "SELECT id, title, status, source_segment_id FROM project_tasks WHERE user_id=? AND project_id=? AND status IN ('open', 'in_progress', 'blocked') AND (source_meeting_id IS NULL OR source_meeting_id<>?)"
+    ).bind(userId, pid, meetingId).all();
+    const ownTaskPrefix = `task_${meetingId}_`;
+    const ownSegPrefix = `seg_${meetingId}_`;
+    const existingTasks = (rawExistingTasks ?? []).filter(et =>
+      !String(et.id || "").startsWith(ownTaskPrefix) &&
+      !String(et.source_segment_id || "").startsWith(ownSegPrefix)
+    );
 
     let taskIndex = 0;
     let findIndex = 0;
@@ -1272,7 +1576,9 @@ export async function persistMeetingAnalysis(db, userId, meetingId, analysis, {
         addFinding(effective, segId, "task", fi, task, task.title, (task.depends_on ?? []).join("; "), duplicate.id);
         continue;
       }
-      const taskId = idFor(`task_${seg.ordinal}`, taskIndex++);
+      const taskBaseId = idFor(`task_${seg.ordinal}`, taskIndex++);
+      const taskId = await resolveSlotId("project_tasks", existingMeetingTasks, taskBaseId, pid);
+      keptTaskIds.add(taskId);
       const taskDependsOn = Array.isArray(task.depends_on) ? task.depends_on : [];
       const initialStatus = taskDependsOn.length > 0 ? "blocked" : "open";
       statements.push(
@@ -1292,7 +1598,7 @@ export async function persistMeetingAnalysis(db, userId, meetingId, analysis, {
             updated_by = excluded.updated_by,
             updated_at = excluded.updated_at,
             revision = revision + 1
-          WHERE ${ENGINE_OWNED_GUARD}
+          WHERE project_id = excluded.project_id AND ${ENGINE_OWNED_GUARD}
         `).bind(
           userId, taskId, pid, task.title, task.owner ?? "",
           initialStatus, task.priority ?? "medium", JSON.stringify(taskDependsOn), task.due_date ?? null,
@@ -1315,7 +1621,9 @@ export async function persistMeetingAnalysis(db, userId, meetingId, analysis, {
         addFinding(effective, segId, "decision", fi, dec, dec.decision, dec.rationale, null);
         continue;
       }
-      const decId = idFor(`dec_${seg.ordinal}`, decIndex++);
+      const decBaseId = idFor(`dec_${seg.ordinal}`, decIndex++);
+      const decId = await resolveSlotId("project_decisions", existingMeetingDecisions, decBaseId, pid);
+      keptDecisionIds.add(decId);
       statements.push(
         db.prepare(`
           INSERT INTO project_decisions(
@@ -1328,7 +1636,7 @@ export async function persistMeetingAnalysis(db, userId, meetingId, analysis, {
             decided_by = excluded.decided_by,
             updated_by = excluded.updated_by,
             revision = revision + 1${caps.ok ? ",\n            source_quote = excluded.source_quote,\n            updated_at = excluded.updated_at" : ""}
-          WHERE ${ENGINE_OWNED_GUARD}
+          WHERE project_id = excluded.project_id AND ${ENGINE_OWNED_GUARD}
         `).bind(
           userId, decId, pid, dec.decision, dec.rationale ?? "",
           dec.decided_by ?? "", now, sourceMeetingId, segId, actor,
@@ -1349,7 +1657,9 @@ export async function persistMeetingAnalysis(db, userId, meetingId, analysis, {
         addFinding(effective, segId, "idea", fi, idea, idea.title, idea.notes, null);
         continue;
       }
-      const ideaId = idFor(`idea_${seg.ordinal}`, ideaIndex++);
+      const ideaBaseId = idFor(`idea_${seg.ordinal}`, ideaIndex++);
+      const ideaId = await resolveSlotId("project_ideas", existingMeetingIdeas, ideaBaseId, pid);
+      keptIdeaIds.add(ideaId);
       statements.push(
         db.prepare(`
           INSERT INTO project_ideas(
@@ -1361,7 +1671,7 @@ export async function persistMeetingAnalysis(db, userId, meetingId, analysis, {
             notes = excluded.notes,
             updated_at = excluded.updated_at,
             revision = revision + 1
-          WHERE ${ENGINE_OWNED_GUARD}
+          WHERE project_id = excluded.project_id AND ${ENGINE_OWNED_GUARD}
         `).bind(
           userId, ideaId, pid, idea.title, idea.notes ?? "",
           idea.status ?? "idea", seg.initiative_tag ?? null,
@@ -1369,6 +1679,22 @@ export async function persistMeetingAnalysis(db, userId, meetingId, analysis, {
         )
       );
       addFinding(effective, segId, "idea", fi, idea, idea.title, idea.notes, ideaId);
+    }
+  }
+
+  for (const [existingMap, keptIds, table] of [
+    [existingMeetingTasks, keptTaskIds, "project_tasks"],
+    [existingMeetingDecisions, keptDecisionIds, "project_decisions"],
+    [existingMeetingIdeas, keptIdeaIds, "project_ideas"],
+  ]) {
+    for (const [existingId, row] of existingMap.entries()) {
+      if (keptIds.has(existingId)) continue;
+      if (!isEngineOwnedActor(row?.updated_by)) continue;
+      statements.push(
+        db.prepare(
+          `DELETE FROM ${table} WHERE user_id = ? AND id = ? AND project_id = ? AND ${ENGINE_OWNED_GUARD}`
+        ).bind(userId, existingId, row.project_id)
+      );
     }
   }
 
@@ -1383,7 +1709,7 @@ export async function persistMeetingAnalysis(db, userId, meetingId, analysis, {
       actorName,
       meetingId,
       JSON.stringify({
-        segments: meetingExists ? (analysis.segments ?? []).length : 0,
+        segments: persistSegments ? (analysis.segments ?? []).length : 0,
         tasks_created: persistedTasks.length,
         decisions_created: persistedDecisions.length,
         findings_saved: findingsSaved,
@@ -1395,7 +1721,7 @@ export async function persistMeetingAnalysis(db, userId, meetingId, analysis, {
 
   await db.batch(statements);
   return {
-    segments_saved: meetingExists ? (analysis.segments ?? []).length : 0,
+    segments_saved: persistSegments ? (analysis.segments ?? []).length : 0,
     tasks_created: persistedTasks.length,
     decisions_created: persistedDecisions.length,
     findings_saved: findingsSaved,
@@ -1407,24 +1733,91 @@ export async function persistMeetingAnalysis(db, userId, meetingId, analysis, {
  * List meeting_findings for a meeting (by default only pending review items)
  * alongside any meeting_topic_segments still in routing_status = 'needs_review'.
  */
-export async function listMeetingFindings(db, userId, meetingId, { includeResolved = false } = {}) {
+export async function listMeetingFindings(db, actorUserId, meetingId, {
+  ownerUserId = null,
+  projectId = null,
+  includeResolved = false,
+} = {}) {
   await ensureContextOntologySchema(db);
+  let resolvedOwner = ownerUserId || actorUserId;
+  let authz = null;
+  if (projectId || (ownerUserId && ownerUserId !== actorUserId)) {
+    if (!projectId) {
+      return {
+        ok: false,
+        status: 400,
+        error: "project_required",
+        meetingId,
+        findings: [],
+        segmentsNeedingReview: [],
+        pendingCount: 0,
+      };
+    }
+    authz = await resolveAuthorizedProjectCorpus(db, actorUserId, {
+      ownerUserId,
+      projectId,
+      capability: "read",
+    });
+    if (!authz.allowed) {
+      return {
+        ok: false,
+        status: authz.status,
+        error: authz.reason,
+        meetingId,
+        findings: [],
+        segmentsNeedingReview: [],
+        pendingCount: 0,
+      };
+    }
+    resolvedOwner = authz.ownerUserId;
+  }
+
+  const meetingCheckRow = await db.prepare(
+    "SELECT deleted FROM account_meetings WHERE user_id = ? AND LOWER(id) = LOWER(?)"
+  ).bind(resolvedOwner, meetingId).first();
+  if (meetingCheckRow && Number(meetingCheckRow.deleted) === 1) {
+    return {
+      ok: false,
+      status: 404,
+      error: "meeting_not_found",
+      meetingId,
+      findings: [],
+      segmentsNeedingReview: [],
+      pendingCount: 0,
+    };
+  }
+
   const statusFilter = includeResolved
     ? ""
     : " AND claim_status IN ('conditional', 'held_unverified', 'supersedes_candidate')";
-  const { results: findings = [] } = await db.prepare(
-    `SELECT * FROM meeting_findings WHERE user_id = ? AND meeting_id = ?${statusFilter} ORDER BY created_at ASC, id ASC`
-  ).bind(userId, meetingId).all();
+  const projectFilterSql = authz ? " AND project_id = ?" : "";
+  const findingsParams = authz
+    ? [resolvedOwner, meetingId, authz.project.id]
+    : [resolvedOwner, meetingId];
+  const { results: rawFindings = [] } = await db.prepare(
+    `SELECT * FROM meeting_findings WHERE user_id = ? AND meeting_id = ?${projectFilterSql}${statusFilter} ORDER BY created_at ASC, id ASC`
+  ).bind(...findingsParams).all();
 
-  const { results: segmentsNeedingReview = [] } = await db.prepare(
-    "SELECT * FROM meeting_topic_segments WHERE user_id = ? AND meeting_id = ? AND routing_status = 'needs_review' ORDER BY ordinal ASC"
-  ).bind(userId, meetingId).all();
+  const segParams = authz
+    ? [resolvedOwner, meetingId, authz.project.id]
+    : [resolvedOwner, meetingId];
+  const { results: rawSegmentsNeedingReview = [] } = await db.prepare(
+    `SELECT * FROM meeting_topic_segments WHERE user_id = ? AND meeting_id = ?${projectFilterSql} AND routing_status = 'needs_review' ORDER BY ordinal ASC`
+  ).bind(...segParams).all();
+
+  const findings = authz
+    ? authz.filterRecords(rawFindings, { timestampField: "created_at" })
+    : rawFindings;
+  const segmentsNeedingReview = authz
+    ? authz.filterRecords(rawSegmentsNeedingReview, { timestampField: "updated_at" })
+    : rawSegmentsNeedingReview;
 
   const pendingCount = includeResolved
     ? findings.filter(f => PENDING_FINDING_STATUSES.includes(f.claim_status)).length
     : findings.length;
 
   return {
+    ok: true,
     meetingId,
     findings,
     segmentsNeedingReview,
@@ -1436,8 +1829,9 @@ export async function listMeetingFindings(db, userId, meetingId, { includeResolv
  * Resolve a meeting_finding via user confirmation (promoting to Capa Proyecto with
  * immutable user:* ownership and atomic supersedes handling) or dismissal.
  */
-export async function resolveMeetingFinding(db, userId, meetingId, findingId, {
+export async function resolveMeetingFinding(db, actorUserId, meetingId, findingId, {
   action,
+  ownerUserId = null,
   projectId = null,
   actorName = "user",
   actorType = "user",
@@ -1448,11 +1842,91 @@ export async function resolveMeetingFinding(db, userId, meetingId, findingId, {
     return { ok: false, status: 400, error: "invalid_action" };
   }
 
-  const finding = await db.prepare(
+  let resolvedOwner = ownerUserId || actorUserId;
+  let finding = await db.prepare(
     "SELECT * FROM meeting_findings WHERE user_id = ? AND meeting_id = ? AND id = ?"
-  ).bind(userId, meetingId, findingId).first();
+  ).bind(resolvedOwner, meetingId, findingId).first();
+  if (!finding && !ownerUserId) {
+    finding = await db.prepare(`
+      SELECT f.*
+      FROM meeting_findings f
+      JOIN imba_project_memberships m
+        ON m.user_id = f.user_id
+       AND m.project_id = f.project_id
+       AND m.member_user_id = ?
+       AND m.status = 'active'
+      WHERE f.project_id IS NOT NULL
+        AND f.meeting_id = ?
+        AND f.id = ?
+      LIMIT 1
+    `).bind(actorUserId, meetingId, findingId).first();
+    if (finding) resolvedOwner = finding.user_id;
+  }
   if (!finding) {
     return { ok: false, status: 404, error: "finding_not_found" };
+  }
+
+  const meetingRow = await db.prepare(
+    "SELECT id, deleted FROM account_meetings WHERE user_id = ? AND LOWER(id) = LOWER(?)"
+  ).bind(resolvedOwner, meetingId).first();
+  if (meetingRow && Number(meetingRow.deleted) === 1) {
+    return { ok: false, status: 404, error: "finding_not_found" };
+  }
+  const sourceMeetingId = meetingRow ? meetingRow.id : null;
+
+  const findingProjectId = String(finding.project_id ?? "").trim() || null;
+  const requestedProjectId = String(projectId ?? "").trim() || null;
+  const scopeProjectId = requestedProjectId || findingProjectId;
+  let canEmitOutbox = false;
+
+  if (resolvedOwner !== actorUserId) {
+    if (!findingProjectId) {
+      return { ok: false, status: 403, error: "unassigned_finding_owner_only" };
+    }
+    const sourceAuthz = await resolveAuthorizedProjectCorpus(db, actorUserId, {
+      ownerUserId: resolvedOwner,
+      projectId: findingProjectId,
+      capability: "write",
+    });
+    if (!sourceAuthz.allowed) {
+      return { ok: false, status: sourceAuthz.status, error: sourceAuthz.reason };
+    }
+    if (!sourceAuthz.canAccessItem({ id: finding.id, created_at: finding.created_at, timestamp: finding.created_at })) {
+      return { ok: false, status: 403, error: "historical_scope_restricted" };
+    }
+    resolvedOwner = sourceAuthz.ownerUserId;
+    if (requestedProjectId && requestedProjectId !== findingProjectId) {
+      const destAuthz = await resolveAuthorizedProjectCorpus(db, actorUserId, {
+        ownerUserId: resolvedOwner,
+        projectId: requestedProjectId,
+        capability: "write",
+      });
+      if (!destAuthz.allowed) {
+        return { ok: false, status: destAuthz.status, error: destAuthz.reason };
+      }
+    }
+    canEmitOutbox = true;
+  } else if (scopeProjectId) {
+    const authz = await resolveAuthorizedProjectCorpus(db, actorUserId, {
+      ownerUserId: resolvedOwner,
+      projectId: scopeProjectId,
+      capability: "write",
+    });
+    if (!authz.allowed) {
+      const allowOrphanDismiss = action === "dismiss"
+        && resolvedOwner === actorUserId
+        && authz.reason === "project_not_found";
+      if (!allowOrphanDismiss) {
+        return { ok: false, status: authz.status, error: authz.reason };
+      }
+    } else {
+      resolvedOwner = authz.ownerUserId;
+      canEmitOutbox = true;
+    }
+  }
+
+  if (finding.claim_status === "confirmed" || finding.claim_status === "dismissed") {
+    return { ok: false, status: 409, error: "finding_already_resolved" };
   }
 
   const cleanActorType = ["user", "halle_ai", "mcp_agent"].includes(actorType) ? actorType : "user";
@@ -1463,52 +1937,87 @@ export async function resolveMeetingFinding(db, userId, meetingId, findingId, {
 
   if (action === "dismiss") {
     statements.push(
-      db.prepare(
-        "UPDATE meeting_findings SET claim_status = 'dismissed', updated_at = ? WHERE user_id = ? AND meeting_id = ? AND id = ?"
-      ).bind(now, userId, meetingId, findingId)
-    );
-    const updatedFinding = { ...finding, claim_status: "dismissed", updated_at: now };
-    statements.push(
       db.prepare(`
         INSERT INTO context_mutation_audit(id, user_id, actor_type, actor_name, entity_type, entity_id, before_json, after_json, created_at)
-        VALUES (?, ?, ?, ?, 'meeting_finding', ?, ?, ?, ?)
+        SELECT ?, ?, ?, ?, 'meeting_finding', ?, ?, ?, ?
+        FROM meeting_findings
+        WHERE user_id = ? AND meeting_id = ? AND id = ? AND claim_status NOT IN ('confirmed', 'dismissed')
       `).bind(
-        auditId, userId, cleanActorType, cleanActorName, findingId,
+        auditId, resolvedOwner, cleanActorType, cleanActorName, findingId,
         JSON.stringify(finding),
         JSON.stringify({ action: "dismiss", claim_status: "dismissed", meeting_id: meetingId }),
-        now
+        now,
+        resolvedOwner, meetingId, findingId
       )
     );
-    await db.batch(statements);
+    statements.push(
+      db.prepare(`
+        UPDATE meeting_findings
+        SET claim_status = 'dismissed', updated_at = ?
+        WHERE user_id = ? AND meeting_id = ? AND id = ?
+          AND claim_status NOT IN ('confirmed', 'dismissed')
+          AND EXISTS (SELECT 1 FROM context_mutation_audit WHERE user_id = ? AND id = ?)
+      `).bind(now, resolvedOwner, meetingId, findingId, resolvedOwner, auditId)
+    );
+    const updatedFinding = { ...finding, claim_status: "dismissed", updated_at: now };
+    const batchResults = await db.batch(statements);
+    if (Number(batchResults?.[0]?.meta?.changes ?? 0) === 0) {
+      return { ok: false, status: 409, error: "finding_already_resolved" };
+    }
+    if (scopeProjectId && canEmitOutbox) {
+      await applyVersionedMutation(db, resolvedOwner, {
+        scopeId: scopeProjectId,
+        idempotencyKey: `finding_resolve:${findingId}:dismiss:${auditId}`,
+        eventType: "meeting_finding_dismissed",
+        payload: { meetingId, findingId, projectId: scopeProjectId, claimStatus: "dismissed" },
+        actorUserId,
+        nowIso: now,
+      });
+    }
     return { ok: true, finding: updatedFinding, promotedEntityId: null };
   }
 
   // action === "confirm"
-  const targetProjectId = String(projectId ?? finding.project_id ?? "").trim();
+  const targetProjectId = String(requestedProjectId || findingProjectId || "").trim();
   if (!targetProjectId) {
     return { ok: false, status: 400, error: "project_required" };
   }
   const projectRow = await db.prepare(
     "SELECT id FROM account_projects WHERE user_id = ? AND id = ?"
-  ).bind(userId, targetProjectId).first();
+  ).bind(resolvedOwner, targetProjectId).first();
   if (!projectRow) {
     return { ok: false, status: 404, error: "project_not_found" };
   }
 
-  const meetingRow = await db.prepare(
-    "SELECT 1 AS ok FROM account_meetings WHERE user_id = ? AND id = ?"
-  ).bind(userId, meetingId).first();
-  const sourceMeetingId = meetingRow ? meetingId : null;
-
-  let payload = {};
-  try {
-    payload = finding.payload_json ? JSON.parse(finding.payload_json) : {};
-  } catch {
-    payload = {};
-  }
+  const parsedPayload = safeJsonParse(finding.payload_json, {});
+  const payload = parsedPayload && typeof parsedPayload === "object" && !Array.isArray(parsedPayload)
+    ? parsedPayload
+    : {};
 
   const prefix = finding.kind === "decision" ? "dec" : finding.kind === "task" ? "task" : "idea";
   const newEntityId = finding.promoted_entity_id || `${prefix}_${finding.id}`;
+
+  statements.push(
+    db.prepare(`
+      INSERT INTO context_mutation_audit(id, user_id, actor_type, actor_name, entity_type, entity_id, before_json, after_json, created_at)
+      SELECT ?, ?, ?, ?, 'meeting_finding', ?, ?, ?, ?
+      FROM meeting_findings
+      WHERE user_id = ? AND meeting_id = ? AND id = ? AND claim_status NOT IN ('confirmed', 'dismissed')
+    `).bind(
+      auditId, resolvedOwner, cleanActorType, cleanActorName, findingId,
+      JSON.stringify(finding),
+      JSON.stringify({
+        action: "confirm",
+        claim_status: "confirmed",
+        project_id: targetProjectId,
+        promoted_entity_id: newEntityId,
+        supersedes_decision_id: finding.supersedes_decision_id ?? null,
+        meeting_id: meetingId,
+      }),
+      now,
+      resolvedOwner, meetingId, findingId
+    )
+  );
 
   if (finding.kind === "decision") {
     const decisionText = String(finding.title || payload.decision || "").trim();
@@ -1522,7 +2031,10 @@ export async function resolveMeetingFinding(db, userId, meetingId, findingId, {
           user_id, id, project_id, decision, rationale, decided_by, decided_at,
           source_meeting_id, source_segment_id, source_quote, claim_status,
           supersedes_decision_id, updated_by, updated_at, revision
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?, ?, 1)
+        )
+        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?, ?, 1
+        FROM (SELECT 1) AS _cas_guard
+        WHERE EXISTS (SELECT 1 FROM context_mutation_audit WHERE user_id = ? AND id = ?)
         ON CONFLICT(user_id, id) DO UPDATE SET
           project_id = excluded.project_id,
           decision = excluded.decision,
@@ -1535,9 +2047,10 @@ export async function resolveMeetingFinding(db, userId, meetingId, findingId, {
           updated_at = excluded.updated_at,
           revision = revision + 1
       `).bind(
-        userId, newEntityId, targetProjectId, decisionText, rationale, decidedBy, now,
+        resolvedOwner, newEntityId, targetProjectId, decisionText, rationale, decidedBy, now,
         sourceMeetingId, finding.segment_id ?? null, String(finding.source_quote ?? ""),
-        supersedesId, actor, now
+        supersedesId, actor, now,
+        resolvedOwner, auditId
       )
     );
 
@@ -1549,8 +2062,9 @@ export async function resolveMeetingFinding(db, userId, meetingId, findingId, {
               updated_by = ?,
               updated_at = ?,
               revision = revision + 1
-          WHERE user_id = ? AND id = ?
-        `).bind(actor, now, userId, supersedesId)
+          WHERE user_id = ? AND project_id = ? AND id = ?
+            AND EXISTS (SELECT 1 FROM context_mutation_audit WHERE user_id = ? AND id = ?)
+        `).bind(actor, now, resolvedOwner, targetProjectId, supersedesId, resolvedOwner, auditId)
       );
     }
   } else if (finding.kind === "task") {
@@ -1572,7 +2086,10 @@ export async function resolveMeetingFinding(db, userId, meetingId, findingId, {
           user_id, id, project_id, title, details, owner_person_id, owner_name_raw,
           status, priority, depends_on_json, due_date, source_meeting_id, source_segment_id,
           source_quote, updated_by, updated_at, revision, claim_status, origin_kind
-        ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'confirmed', 'meeting')
+        )
+        SELECT ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'confirmed', 'meeting'
+        FROM (SELECT 1) AS _cas_guard
+        WHERE EXISTS (SELECT 1 FROM context_mutation_audit WHERE user_id = ? AND id = ?)
         ON CONFLICT(user_id, id) DO UPDATE SET
           project_id = excluded.project_id,
           title = excluded.title,
@@ -1590,10 +2107,11 @@ export async function resolveMeetingFinding(db, userId, meetingId, findingId, {
           task_revision = task_revision + 1,
           revision = revision + 1
       `).bind(
-        userId, newEntityId, targetProjectId, String(finding.title || payload.title || "").trim(),
+        resolvedOwner, newEntityId, targetProjectId, String(finding.title || payload.title || "").trim(),
         String(finding.detail_text ?? ""), owner, status, priority, JSON.stringify(dependsOn),
         dueDate, sourceMeetingId, finding.segment_id ?? null, String(finding.source_quote ?? ""),
-        actor, now
+        actor, now,
+        resolvedOwner, auditId
       )
     );
   } else {
@@ -1604,7 +2122,10 @@ export async function resolveMeetingFinding(db, userId, meetingId, findingId, {
         INSERT INTO project_ideas(
           user_id, id, project_id, title, notes, status, initiative_tag,
           source_meeting_id, source_segment_id, source_quote, updated_by, updated_at, revision
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+        )
+        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1
+        FROM (SELECT 1) AS _cas_guard
+        WHERE EXISTS (SELECT 1 FROM context_mutation_audit WHERE user_id = ? AND id = ?)
         ON CONFLICT(user_id, id) DO UPDATE SET
           project_id = excluded.project_id,
           title = excluded.title,
@@ -1615,10 +2136,11 @@ export async function resolveMeetingFinding(db, userId, meetingId, findingId, {
           updated_at = excluded.updated_at,
           revision = revision + 1
       `).bind(
-        userId, newEntityId, targetProjectId, String(finding.title || payload.title || "").trim(),
+        resolvedOwner, newEntityId, targetProjectId, String(finding.title || payload.title || "").trim(),
         String(finding.detail_text || payload.notes || "").trim(), ideaStatus,
         payload.initiative_tag ?? null, sourceMeetingId, finding.segment_id ?? null,
-        String(finding.source_quote ?? ""), actor, now
+        String(finding.source_quote ?? ""), actor, now,
+        resolvedOwner, auditId
       )
     );
   }
@@ -1631,7 +2153,9 @@ export async function resolveMeetingFinding(db, userId, meetingId, findingId, {
           promoted_entity_id = ?,
           updated_at = ?
       WHERE user_id = ? AND meeting_id = ? AND id = ?
-    `).bind(targetProjectId, newEntityId, now, userId, meetingId, findingId)
+        AND claim_status NOT IN ('confirmed', 'dismissed')
+        AND EXISTS (SELECT 1 FROM context_mutation_audit WHERE user_id = ? AND id = ?)
+    `).bind(targetProjectId, newEntityId, now, resolvedOwner, meetingId, findingId, resolvedOwner, auditId)
   );
 
   const updatedFinding = {
@@ -1642,26 +2166,24 @@ export async function resolveMeetingFinding(db, userId, meetingId, findingId, {
     updated_at: now,
   };
 
-  statements.push(
-    db.prepare(`
-      INSERT INTO context_mutation_audit(id, user_id, actor_type, actor_name, entity_type, entity_id, before_json, after_json, created_at)
-      VALUES (?, ?, ?, ?, 'meeting_finding', ?, ?, ?, ?)
-    `).bind(
-      auditId, userId, cleanActorType, cleanActorName, findingId,
-      JSON.stringify(finding),
-      JSON.stringify({
-        action: "confirm",
-        claim_status: "confirmed",
-        project_id: targetProjectId,
-        promoted_entity_id: newEntityId,
-        supersedes_decision_id: finding.supersedes_decision_id ?? null,
-        meeting_id: meetingId,
-      }),
-      now
-    )
-  );
-
-  await db.batch(statements);
+  const batchResults = await db.batch(statements);
+  if (Number(batchResults?.[0]?.meta?.changes ?? 0) === 0) {
+    return { ok: false, status: 409, error: "finding_already_resolved" };
+  }
+  await applyVersionedMutation(db, resolvedOwner, {
+    scopeId: targetProjectId,
+    idempotencyKey: `finding_resolve:${findingId}:confirm:${auditId}`,
+    eventType: "meeting_finding_confirmed",
+    payload: {
+      meetingId,
+      findingId,
+      projectId: targetProjectId,
+      promotedEntityId: newEntityId,
+      kind: finding.kind,
+    },
+    actorUserId,
+    nowIso: now,
+  });
   return { ok: true, finding: updatedFinding, promotedEntityId: newEntityId };
 }
 
@@ -1935,7 +2457,7 @@ export async function applyUserCorrection(db, userId, {
   const existingCard = await db.prepare(
     "SELECT key_entities_json, disambiguation_hints FROM account_project_cards WHERE user_id=? AND project_id=?"
   ).bind(userId, targetProjectId).first();
-  const existingEntities = existingCard ? JSON.parse(existingCard.key_entities_json || "[]") : [];
+  const existingEntities = existingCard ? (safeJsonParse(existingCard.key_entities_json || "[]", []) || []) : [];
   const mergedEntities = [...new Set([...existingEntities, ...matchPhrases.map(p => String(p).trim()).filter(Boolean)])];
   const mergedHints = [existingCard?.disambiguation_hints, notes].filter(Boolean).join(" | ").slice(0, 1000);
 
@@ -2091,9 +2613,12 @@ export async function lintProjectWiki(db, userId, projectId, {
   authz = null,
 } = {}) {
   const staleCutoffMs = nowMs - staleDays * 24 * 60 * 60 * 1000;
-  const project = await db.prepare(
-    "SELECT id, name FROM account_projects WHERE user_id=? AND id=?"
-  ).bind(userId, projectId).first();
+  const project = await db.prepare(`
+    SELECT p.id, p.name
+    FROM account_projects p
+    LEFT JOIN account_project_state s ON s.user_id = p.user_id AND s.id = p.id
+    WHERE p.user_id = ? AND p.id = ? AND COALESCE(s.deleted, 0) = 0
+  `).bind(userId, projectId).first();
   if (!project) return null;
 
   const rawCard = await db.prepare(

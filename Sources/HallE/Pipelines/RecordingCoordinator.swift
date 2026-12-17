@@ -2434,19 +2434,35 @@ enum RecordingCoordinator {
                             return true
                         }.value
                     }
-                } else if target == nil, let assignedProject {
+                } else if target == nil,
+                          let assignedProject,
+                          !response.analysis.needsUserConfirmation {
                     await MainActor.run {
                         if let current = RecordingStore.allSessions().first(where: { $0.id == sessionID }),
-                           (current.eventSnapshot?.projectId ?? "").isEmpty,
-                           let canonical = AliasStore.shared.project(resolving: assignedProject) {
-                            let refiled = RecordingLibrary.refile(
+                           isUnassignedProjectReference(current.eventSnapshot?.projectId),
+                           let canonical = resolveLocalProject(
+                            assignedRef: assignedProject,
+                            in: AliasStore.shared.projects.filter { !$0.isArchived },
+                            syncedAccountIdToLocalSlug: Dictionary(
+                                AccountAgendaModel.shared.projectSyncState.pairs.map { ($0.accountId, $0.localSlug) },
+                                uniquingKeysWith: { first, _ in first }
+                            ),
+                            syncedAccountIdToName: Dictionary(
+                                AccountAgendaModel.shared.projectSyncState.records.compactMap { rec in
+                                    guard rec.isUsable, let name = rec.name else { return nil }
+                                    return (rec.id, name)
+                                },
+                                uniquingKeysWith: { first, _ in first }
+                            )
+                           ) {
+                            let refiled = refileSessionUpdatingProjectSnapshot(
                                 session: current,
-                                project: canonical.name,
-                                topic: current.contentTitle,
-                                event: current.eventSnapshot
+                                fallbackEvent: current.eventSnapshot ?? recoveryEvent(for: current),
+                                projectName: canonical.name,
+                                recordingsRoot: AppPaths.recordingsDir
                             )
                             RecordingLibrary.updateNoteRecordingPath(refiled)
-                            NotificationCenter.default.post(name: .halleRecordingChanged, object: nil)
+                            notifyRecordingChanged()
                         }
                     }
                 }
@@ -2557,6 +2573,61 @@ enum RecordingCoordinator {
             }
         }
         return false
+    }
+
+    nonisolated static func isUnassignedProjectReference(_ raw: String?) -> Bool {
+        let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty || trimmed.caseInsensitiveCompare("Unclassified") == .orderedSame
+    }
+
+    @MainActor
+    @discardableResult
+    static func refileSessionUpdatingProjectSnapshot(
+        session: RecordingSession,
+        fallbackEvent: UnifiedEvent,
+        projectName: String,
+        recordingsRoot: URL = AppPaths.recordingsDir
+    ) -> RecordingSession {
+        var updatedSession = session
+        var updatedEvent = fallbackEvent
+        updatedEvent.projectId = projectName
+        if var snapshot = updatedSession.eventSnapshot {
+            snapshot.projectId = projectName
+            updatedSession.eventSnapshot = snapshot
+        } else {
+            updatedSession.eventSnapshot = updatedEvent
+        }
+        return RecordingLibrary.refile(
+            session: updatedSession,
+            project: projectName,
+            topic: updatedSession.contentTitle,
+            event: updatedEvent,
+            recordingsRoot: recordingsRoot
+        )
+    }
+
+    nonisolated private static func resolveLocalProject(
+        assignedRef: String,
+        in activeLocalProjects: [Project],
+        cloudIdToLocalProject: [String: Project] = [:],
+        syncedAccountIdToLocalSlug: [String: String] = [:],
+        syncedAccountIdToName: [String: String] = [:]
+    ) -> Project? {
+        if let direct = AliasStore.project(resolving: assignedRef, in: activeLocalProjects) {
+            return direct
+        }
+        if let synced = cloudIdToLocalProject[assignedRef] {
+            return synced
+        }
+        if let localSlug = syncedAccountIdToLocalSlug[assignedRef],
+           let fromPair = AliasStore.project(resolving: localSlug, in: activeLocalProjects) {
+            return fromPair
+        }
+        if let name = syncedAccountIdToName[assignedRef],
+           let fromRecord = AliasStore.project(resolving: name, in: activeLocalProjects) {
+            return fromRecord
+        }
+        return nil
     }
 
     /// Retroactively analyzes completed local recordings not yet recorded in
@@ -2783,53 +2854,31 @@ enum RecordingCoordinator {
                 }
                 summary.analyzedCount += 1
 
-                if request.currentProject.caseInsensitiveCompare("Unclassified") == .orderedSame,
+                if isUnassignedProjectReference(request.currentProject),
                    response.analysis.assignedProjects.count == 1,
                    !response.analysis.needsUserConfirmation,
                    let assignedRef = response.analysis.assignedProjects.first?.trimmingCharacters(in: .whitespacesAndNewlines),
-                   !assignedRef.isEmpty {
-                    let matchedProject: Project? = {
-                        if let direct = AliasStore.project(resolving: assignedRef, in: prepared.activeLocalProjects) {
-                            return direct
+                   !assignedRef.isEmpty,
+                   let matchedProject = resolveLocalProject(
+                    assignedRef: assignedRef,
+                    in: prepared.activeLocalProjects,
+                    cloudIdToLocalProject: cloudIdToLocalProject,
+                    syncedAccountIdToLocalSlug: prepared.syncedAccountIdToLocalSlug,
+                    syncedAccountIdToName: prepared.syncedAccountIdToName
+                   ) {
+                    await MainActor.run {
+                        let refiled = refileSessionUpdatingProjectSnapshot(
+                            session: item.session,
+                            fallbackEvent: item.event,
+                            projectName: matchedProject.name,
+                            recordingsRoot: recordingsRoot
+                        )
+                        if recordingsRoot == AppPaths.recordingsDir {
+                            RecordingLibrary.updateNoteRecordingPath(refiled)
+                            notifyRecordingChanged()
                         }
-                        if let synced = cloudIdToLocalProject[assignedRef] {
-                            return synced
-                        }
-                        if let localSlug = prepared.syncedAccountIdToLocalSlug[assignedRef],
-                           let fromPair = AliasStore.project(resolving: localSlug, in: prepared.activeLocalProjects) {
-                            return fromPair
-                        }
-                        if let name = prepared.syncedAccountIdToName[assignedRef],
-                           let fromRecord = AliasStore.project(resolving: name, in: prepared.activeLocalProjects) {
-                            return fromRecord
-                        }
-                        return nil
-                    }()
-
-                    if let matchedProject {
-                        await MainActor.run {
-                            var updatedSession = item.session
-                            var updatedEvent = item.event
-                            updatedEvent.projectId = matchedProject.name
-                            if var snapshot = updatedSession.eventSnapshot {
-                                snapshot.projectId = matchedProject.name
-                                updatedSession.eventSnapshot = snapshot
-                            } else {
-                                updatedSession.eventSnapshot = updatedEvent
-                            }
-                            _ = RecordingLibrary.refile(
-                                session: updatedSession,
-                                project: matchedProject.name,
-                                topic: updatedSession.contentTitle,
-                                event: updatedEvent,
-                                recordingsRoot: recordingsRoot
-                            )
-                            if recordingsRoot == AppPaths.recordingsDir {
-                                notifyRecordingChanged()
-                            }
-                        }
-                        summary.reassignedCount += 1
                     }
+                    summary.reassignedCount += 1
                 }
 
                 if response.analysis.needsUserConfirmation || remainingPendingCount > 0 {

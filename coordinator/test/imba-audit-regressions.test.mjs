@@ -725,32 +725,55 @@ test("a member of somebody else's project can still delete their account", async
   );
 });
 
-test("a guest reads the scoped corpus but is handed no bulk document", async (t) => {
+test("a guest reads the scoped corpus with unified v2 schema and is handed no bulk document", async (t) => {
   const { db, request, rpc, login, mintAgentToken, createProject, join } = sharedEnv(t);
   const owner = await login("guest-owner@shared.test");
   const guest = await login("guest-reader@shared.test");
+  const guestPost = await login("guest-late@shared.test");
   const projectId = await createProject(owner, "Guest Limited");
   await db.prepare("INSERT INTO account_project_cards(user_id, project_id, summary, updated_at) VALUES (?,?,?,?)")
     .bind(owner.userId, projectId, "CONFIDENTIAL SUMMARY", "2026-12-09T00:00:00.000Z").run();
   await db.prepare("INSERT INTO project_tasks(user_id,id,project_id,title,status,priority,updated_at) VALUES (?,?,?,?,'open','high',?)")
     .bind(owner.userId, "task-guest", projectId, "CONFIDENTIAL TASK", "2026-12-09T00:00:00.000Z").run();
   await join(owner, projectId, guest, "guest-reader@shared.test", "guest", { historicalScope: "full_project" });
+  await join(owner, projectId, guestPost, "guest-late@shared.test", "guest", {
+    historicalScope: "from_join",
+    historyCutoffAt: "2026-12-10T00:00:00.000Z",
+  });
 
   assert.equal((await request("GET", `/context/projects/${projectId}/export`, { token: guest.token })).status, 403);
 
   const bundle = await request("GET", `/context/projects/${projectId}/bundle`, { token: guest.token });
   assert.equal(bundle.status, 200);
+  assert.equal(bundle.body.schema, "imba.project_context.v2");
   assert.equal(bundle.body.role, "guest");
+  assert.equal(bundle.body.capabilities.export, false);
+  assert.equal(bundle.body.capabilities.write, false);
   for (const field of ["contextMarkdown", "tasksMarkdown", "decisionsMarkdown", "projectMarkdown"]) {
     assert.equal(bundle.body[field], undefined, field);
   }
+  assert.equal(bundle.body.entities.tasks.length, 0);
   assert.ok(!JSON.stringify(bundle.body).includes("CONFIDENTIAL TASK"));
   assert.ok(!JSON.stringify(bundle.body).includes("CONFIDENTIAL SUMMARY"));
 
+  const lateBundle = await request("GET", `/context/projects/${projectId}/bundle`, { token: guestPost.token });
+  assert.equal(lateBundle.status, 200);
+  assert.equal(lateBundle.body.schema, "imba.project_context.v2");
+  assert.ok(!JSON.stringify(lateBundle.body).includes("CONFIDENTIAL TASK"));
+  assert.ok(!JSON.stringify(lateBundle.body).includes("CONFIDENTIAL SUMMARY"));
+
   const context = await rpc("get_project_context", { project: projectId }, { token: await mintAgentToken(guest) });
   const text = context.result.content[0].text;
+  assert.ok(text.includes("<project_capsule>"));
+  assert.ok(!text.includes("CONFIDENTIAL TASK"));
   assert.ok(!text.includes("CONFIDENTIAL SUMMARY"));
-  assert.equal(JSON.parse(text).role, "guest");
+  assert.equal(context.result.structuredContent.schema, "imba.project_context.v2");
+  assert.equal(context.result.structuredContent.project.role, "guest");
+  assert.equal(context.result.structuredContent.capabilities.export, false);
+
+  const lateCtx = await rpc("get_project_context", { project: projectId }, { token: await mintAgentToken(guestPost) });
+  assert.ok(!lateCtx.result.content[0].text.includes("CONFIDENTIAL SUMMARY"));
+  assert.ok(!lateCtx.result.content[0].text.includes("CONFIDENTIAL TASK"));
 });
 
 test("a context item is its author's to rewrite and only its author's to unshare", async (t) => {

@@ -120,6 +120,62 @@ final class ImbaBrainAnalysisTracker: @unchecked Sendable {
         postStateChanged(meetingId: key, status: "analyzed")
     }
 
+    /// Reconciles local tracker state with server truth (e.g. from `GET /findings` or
+    /// after resolving a pending finding/segment in `ContextReviewSheet`).
+    /// - Clears `.failed` when the server actually persisted findings or segments.
+    /// - Updates `.review` -> `.ready` when all pending items are resolved (`pendingCount == 0`).
+    /// - Leaves an unanalyzed meeting (`nil`) untouched when the server has zero findings/segments.
+    /// - No-ops (no disk write, no notification) when the existing record already matches.
+    /// - Posts `"reconciled"` (never `"analyzed"`) so observing views update state without re-fetching.
+    @discardableResult
+    func reconcile(
+        meetingId: String,
+        hasServerResults: Bool,
+        pendingCount: Int,
+        needsUserConfirmation: Bool,
+        assignedProjects: [String]? = nil
+    ) -> Bool {
+        let key = normalize(meetingId)
+        guard !key.isEmpty else { return false }
+        let clampedPending = max(0, pendingCount)
+        let effectiveConfirmation = needsUserConfirmation || clampedPending > 0
+        let updated: Bool = lock.withLock {
+            ensureLoadedLocked()
+            if inFlightMeetingIds.contains(key) { return false }
+            let existing = records[key]
+            let wasFailed = failedIDs.contains(key)
+            guard hasServerResults || existing != nil else { return false }
+            let targetAssigned = (assignedProjects?.isEmpty == false)
+                ? assignedProjects!
+                : (existing?.assignedProjects ?? [])
+            let unchanged = !wasFailed
+                && existing != nil
+                && existing?.pendingCount == clampedPending
+                && existing?.needsUserConfirmation == effectiveConfirmation
+                && existing?.assignedProjects == targetAssigned
+            if unchanged {
+                return false
+            }
+            failedIDs.remove(key)
+            var entry = existing ?? ImbaBrainAnalysisRecord(
+                analyzedAt: Date(),
+                assignedProjects: targetAssigned,
+                pendingCount: clampedPending,
+                needsUserConfirmation: effectiveConfirmation
+            )
+            entry.assignedProjects = targetAssigned
+            entry.pendingCount = clampedPending
+            entry.needsUserConfirmation = effectiveConfirmation
+            records[key] = entry
+            saveLocked()
+            return true
+        }
+        if updated {
+            postStateChanged(meetingId: key, status: "reconciled")
+        }
+        return updated
+    }
+
     func clear(meetingId: String) {
         let key = normalize(meetingId)
         guard !key.isEmpty else { return }

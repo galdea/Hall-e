@@ -8,17 +8,17 @@ enum MCPClientStatus: Equatable {
                         grants: [AccountMCPClientGrant]?, now: Date = Date()) -> Self {
         guard installed else { return .absent }
         switch registration {
-        case .missing: return .available
+        case .missing, .legacy: return .available
         case .conflict: return .review
         case .configured:
             guard let grants else { return .unverified }
             let matching = grants.filter {
-                $0.isActive && $0.kind == kind && $0.scopes == [AccountMCPScope.contextRead]
+                $0.isActive && $0.kind == kind && AccountMCPScope.isExplainable($0.scopes) && $0.scopes.contains(AccountMCPScope.contextRead)
             }
             guard !matching.isEmpty else { return .needsConsent }
             // Server evidence belongs to the account, never a claim about a particular Mac.
-            guard matching.count == 1, let use = matching.first?.activeUseAt,
-                  (0..<900).contains(now.timeIntervalSince(use)) else { return .unverified }
+            guard let latestUse = matching.compactMap(\.activeUseAt).max(),
+                  (0..<900).contains(now.timeIntervalSince(latestUse)) else { return .unverified }
             return .connected
         }
     }
@@ -177,7 +177,7 @@ struct MCPClientStrip: View {
         let kinds = self.kinds
         let found = await Task.detached {
             let connector = AccountMCPConnector.live()
-            let discovery = LocalCLIDiscovery(searchPath: "", home: connector.home)
+            let discovery = LocalCLIDiscovery(home: connector.home)
             let specs = kinds.map { kind in
                 LocalCLIDiscovery.Spec(toolId: kind.rawValue, displayName: kind.title,
                     candidatePaths: ["/opt/homebrew/bin/", "/usr/local/bin/", connector.home.path + "/.local/bin/"].map { $0 + kind.command })
@@ -221,9 +221,14 @@ struct MCPClientStrip: View {
         Task {
             defer { intent.busy = nil; revision += 1 }
             do {
-                _ = try await MCPOAuthMetadata.discover(origin: account.origin, session: model.contextTransportSession)
+                let metadata = try await MCPOAuthMetadata.discover(origin: account.origin, session: model.contextTransportSession)
                 guard key == session, enabled else { return }
-                let outcome = try await AccountMCPConnector.live().connect(kind, origin: account.origin, executablePath: client.cli)
+                let outcome = try await AccountMCPConnector.live().connect(
+                    kind,
+                    origin: account.origin,
+                    executablePath: client.cli,
+                    supportsWrite: metadata.supportsContextWrite
+                )
                 guard key == session else { return }
                 switch outcome {
                 case .configured(let next): message = next

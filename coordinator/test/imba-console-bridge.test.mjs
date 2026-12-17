@@ -418,7 +418,9 @@ test("analyze route persists findings and tasks even when account_meetings row d
   assert.equal(res.status, 200, JSON.stringify(res.body));
   assert.equal(res.body.persisted.tasks_created, 1);
   assert.equal(res.body.persisted.findings_saved, 1);
-  assert.equal(res.body.persisted.segments_saved, 0);
+  assert.equal(res.body.persisted.segments_saved, 1);
+  const segCount = await ctx.db.prepare("SELECT COUNT(*) AS n FROM meeting_topic_segments WHERE user_id=? AND meeting_id=?").bind(nico.userId, unsyncedMeetingId).first("n");
+  assert.equal(segCount, 1);
   const finding = await ctx.db.prepare("SELECT meeting_id, promoted_entity_id FROM meeting_findings WHERE user_id=? AND meeting_id=?").bind(nico.userId, unsyncedMeetingId).first();
   assert.ok(finding?.promoted_entity_id);
   // Must not insert a synthetic account_meetings row that would conflict with MacTranscriptArchive.

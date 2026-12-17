@@ -12,6 +12,24 @@ import {
 } from "../src/account-context-engine.mjs";
 import { openAccountDatabase } from "../test-support/account.mjs";
 
+async function mintOAuthWriteToken(db, userId, suffix = "1") {
+  const { createHash, randomBytes, randomUUID } = await import("node:crypto");
+  const accessToken = `halle_oauth_${randomBytes(32).toString("base64url")}`;
+  const digest = createHash("sha256").update(accessToken).digest("base64url");
+  const now = Date.now();
+  const grantId = `grant_${suffix}_${randomUUID()}`;
+  await db.batch([
+    db.prepare("INSERT OR IGNORE INTO account_users(user_id) VALUES (?)").bind(userId),
+    db.prepare(
+      "INSERT INTO mcp_oauth_grants(grant_id, user_id, client_id, client_name, kind, scopes_json, created_at) VALUES (?, ?, 'oauth-client', 'Test Client', 'other', ?, ?)"
+    ).bind(grantId, userId, JSON.stringify(["context:read", "context:write"]), now),
+    db.prepare(
+      "INSERT INTO mcp_oauth_tokens(token_id, grant_id, user_id, client_id, scopes_json, access_token_digest, created_at, expires_at) VALUES (?, ?, ?, 'oauth-client', ?, ?, ?, ?)"
+    ).bind(`tok_${suffix}_${randomUUID()}`, grantId, userId, JSON.stringify(["context:read", "context:write"]), digest, now, now + 3600_000),
+  ]);
+  return accessToken;
+}
+
 const sampleProjects = [
   {
     id: "imba",
@@ -375,7 +393,9 @@ test("MCP context tools expose read tools when ACCOUNT_CONTEXT_MCP=on and write 
     db.prepare("INSERT INTO account_projects(user_id, id, name) VALUES (?, 'southwest-ai', 'Southwest AI')").bind(userId),
   ]);
 
-  const callMcp = async (envOverrides, body) => {
+  const oauthWriteToken = await mintOAuthWriteToken(db, userId, "mcp");
+
+  const callMcp = async (envOverrides, body, bearer = tokenSecret) => {
     const env = {
       ACCOUNT_DB: db,
       ACCOUNT_AUTH_SECRET: "synthetic-secret",
@@ -388,7 +408,7 @@ test("MCP context tools expose read tools when ACCOUNT_CONTEXT_MCP=on and write 
     const req = new Request("https://halle.test/mcp", {
       method: "POST",
       headers: {
-        "Authorization": `Bearer ${tokenSecret}`,
+        "Authorization": `Bearer ${bearer}`,
         "Content-Type": "application/json",
       },
       body: JSON.stringify(body),
@@ -405,7 +425,20 @@ test("MCP context tools expose read tools when ACCOUNT_CONTEXT_MCP=on and write 
   assert.ok(roNames.includes("list_project_tasks"));
   assert.equal(roNames.includes("update_task_status"), false);
 
-  // Read/Write mode: create task -> update status -> verify audit trail
+  // halle_at_* agent tokens remain strictly read-only even when ACCOUNT_CONTEXT_MCP_WRITE=on
+  const deniedAgentWrite = await callMcp({ ACCOUNT_CONTEXT_MCP_WRITE: "on" }, {
+    jsonrpc: "2.0",
+    id: 19,
+    method: "tools/call",
+    params: {
+      name: "create_project_task",
+      arguments: { project: "Southwest AI", title: "Should be denied", agentName: "antigravity" },
+    },
+  }, tokenSecret);
+  assert.equal(deniedAgentWrite.result.isError, true);
+  assert.match(deniedAgentWrite.result.content[0].text, /insufficient_scope/);
+
+  // Read/Write mode via OAuth context:write: create task -> update status -> verify audit trail
   const created = await callMcp({ ACCOUNT_CONTEXT_MCP_WRITE: "on" }, {
     jsonrpc: "2.0",
     id: 2,
@@ -414,7 +447,7 @@ test("MCP context tools expose read tools when ACCOUNT_CONTEXT_MCP=on and write 
       name: "create_project_task",
       arguments: { project: "Southwest AI", title: "Publicar demo hackathon", owner: "Gabriel", priority: "high", agentName: "antigravity" },
     },
-  });
+  }, oauthWriteToken);
   const createdPayload = JSON.parse(created.result.content[0].text);
   assert.equal(createdPayload.ok, true);
 
@@ -426,7 +459,7 @@ test("MCP context tools expose read tools when ACCOUNT_CONTEXT_MCP=on and write 
       name: "update_task_status",
       arguments: { taskId: createdPayload.taskId, status: "done", details: "Demo publicada", agentName: "codex" },
     },
-  });
+  }, oauthWriteToken);
   const updatedPayload = JSON.parse(updated.result.content[0].text);
   assert.equal(updatedPayload.status, "done");
   assert.equal(updatedPayload.updatedBy, "mcp_agent:codex");
@@ -471,7 +504,9 @@ test("unified PROJECT.md surfaces blocked dependencies first, separates loose id
     }],
   }, { now });
 
-  const callMcp = async (body) => {
+  const oauthWriteToken = await mintOAuthWriteToken(db, userId, "proj-md");
+
+  const callMcp = async (body, bearer = tokenSecret) => {
     const env = {
       ACCOUNT_DB: db,
       ACCOUNT_AUTH_SECRET: "synthetic-secret-long-enough-for-auth-check",
@@ -483,31 +518,35 @@ test("unified PROJECT.md surfaces blocked dependencies first, separates loose id
     };
     const res = await mcpRoute(new Request("https://halle.test/mcp", {
       method: "POST",
-      headers: { "Authorization": `Bearer ${tokenSecret}`, "Content-Type": "application/json" },
+      headers: { "Authorization": `Bearer ${bearer}`, "Content-Type": "application/json" },
       body: JSON.stringify(body),
     }), env);
     assert.equal(res.status, 200);
     return await res.json();
   };
 
-  // Link GitHub repo via MCP
+  // Link GitHub repo via MCP (requires OAuth context:write)
   const linked = await callMcp({
     jsonrpc: "2.0", id: 1, method: "tools/call",
     params: { name: "link_project_repo", arguments: { project: "CIM UC", repoFullName: "galdea/cenamad-calculadoras", agentName: "antigravity" } },
-  });
+  }, oauthWriteToken);
   assert.equal(JSON.parse(linked.result.content[0].text).ok, true);
 
-  // Fetch unified PROJECT.md via get_project_context
+  // Fetch unified v2 context via get_project_context
   const ctx = await callMcp({
     jsonrpc: "2.0", id: 2, method: "tools/call",
     params: { name: "get_project_context", arguments: { project: "CIM UC" } },
   });
   const md = ctx.result.content[0].text;
-  assert.ok(md.includes("# CIM UC — PROJECT.md"));
+  assert.ok(md.includes("# CIM UC"));
+  assert.ok(md.includes("<project_capsule>"));
+  assert.ok(md.includes('<active_state note="verified/canonical state; IDs are stable tool arguments">'));
   assert.ok(md.includes("galdea/cenamad-calculadoras"));
   assert.ok(md.includes("Asistente 3D interactivo para muros"));
-  assert.ok(md.includes("Bloqueadas — Destrabar Primero (1)"));
+  assert.ok(md.includes("Blocked / Priority Tasks"));
+  assert.ok(md.includes("`blocked`"));
   assert.ok(md.includes("esperando planilla oficial de Enric"));
+  assert.equal(ctx.result.structuredContent.schema, "imba.project_context.v2");
 });
 
 test("Karpathy LLM Wiki MCP tools: get_workspace_index, file_project_insight, and lint_project_wiki detect stale tasks & contradictions", async (t) => {
@@ -531,7 +570,9 @@ test("Karpathy LLM Wiki MCP tools: get_workspace_index, file_project_insight, an
     db.prepare("INSERT INTO project_decisions(user_id, id, project_id, decision, rationale, decided_by, decided_at, updated_by, revision) VALUES (?, 'd-2', 'accurate', 'Cobrar licencia anual gratis por colegio piloto Accurate', 'Cambio estrategia', 'Equipo', ?, 'halle_ai', 1)").bind(userId, newDate),
   ]);
 
-  const callMcp = async (body) => {
+  const oauthWriteToken = await mintOAuthWriteToken(db, userId, "wiki");
+
+  const callMcp = async (body, bearer = tokenSecret) => {
     const env = {
       ACCOUNT_DB: db,
       ACCOUNT_AUTH_SECRET: "synthetic-secret-long-enough-for-auth-check",
@@ -543,29 +584,30 @@ test("Karpathy LLM Wiki MCP tools: get_workspace_index, file_project_insight, an
     };
     const res = await mcpRoute(new Request("https://halle.test/mcp", {
       method: "POST",
-      headers: { "Authorization": `Bearer ${tokenSecret}`, "Content-Type": "application/json" },
+      headers: { "Authorization": `Bearer ${bearer}`, "Content-Type": "application/json" },
       body: JSON.stringify(body),
     }), env);
     assert.equal(res.status, 200);
     return await res.json();
   };
 
-  // 1. File an insight back into the wiki (compounding query)
+  // 1. File an insight back into the wiki (compounding query via OAuth context:write)
   const filed = await callMcp({
     jsonrpc: "2.0", id: 1, method: "tools/call",
     params: {
       name: "file_project_insight",
       arguments: { project: "Accurate", title: "Evolución modelo de precios colegios", bodyMarkdown: "Comparación de octubre vs diciembre.", agentName: "antigravity" },
     },
-  });
+  }, oauthWriteToken);
   assert.equal(JSON.parse(filed.result.content[0].text).ok, true);
 
-  // 2. Read master INDEX.md and verify project + insight appear
+  // 2. Read master workspace index and verify project + insight appear (no dead Obsidian wikilinks)
   const indexRes = await callMcp({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "get_workspace_index", arguments: {} } });
   const indexMd = indexRes.result.content[0].text;
-  assert.ok(indexMd.includes("# Imba-Context Knowledge Base — INDEX"));
-  assert.ok(indexMd.includes("[[Accurate/PROJECT|Accurate]]"));
+  assert.ok(indexMd.includes("# Imba-Context Workspace Index"));
+  assert.ok(indexMd.includes("| `accurate` | **Accurate** |"));
   assert.ok(indexMd.includes("Evolución modelo de precios colegios"));
+  assert.ok(!indexMd.includes("[["));
 
   // 3. Run Lint pass and verify stale task + blocked task + potential contradiction + missing repo gap
   const lintRes = await callMcp({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "lint_project_wiki", arguments: { project: "Accurate", staleDays: 14 } } });

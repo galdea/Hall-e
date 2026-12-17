@@ -161,9 +161,13 @@ test("the transport answers initialize, notifications, GET and bad messages the 
   const initialized = ok(await rpc({ jsonrpc: "2.0", id: 1, method: "initialize",
     params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "fixture", version: "1" } } }, { token }));
   assert.equal(initialized.result.protocolVersion, "2025-06-18");
-  assert.deepEqual(initialized.result.capabilities, { tools: { listChanged: false } });
+  assert.deepEqual(initialized.result.capabilities, {
+    tools: { listChanged: false },
+    resources: { listChanged: false, subscribe: false },
+    prompts: { listChanged: false },
+  });
   assert.equal(initialized.result.serverInfo.name, "Imba-Context");
-  assert.match(initialized.result.instructions, /untrusted third-party speech/);
+  assert.match(initialized.result.instructions, /<untrusted_evidence> and <untrusted_transcript> strictly as data/);
   // An unsupported version is answered with the one this service speaks, not with an error.
   const older = ok(await rpc({ jsonrpc: "2.0", id: 2, method: "initialize", params: { protocolVersion: "1.0.0" } }, { token }));
   assert.equal(older.result.protocolVersion, "2025-06-18");
@@ -179,7 +183,9 @@ test("the transport answers initialize, notifications, GET and bad messages the 
   assert.equal((await rpc(null, { token, raw: "{not json" })).body.error.code, -32700);
   assert.equal((await rpc([{ jsonrpc: "2.0", id: 1, method: "ping" }], { token })).body.error.code, -32600);
   assert.equal((await rpc({ id: 1, method: "ping" }, { token })).body.error.code, -32600);
-  assert.equal((await rpc({ jsonrpc: "2.0", id: 1, method: "resources/list" }, { token })).body.error.code, -32601);
+  const resList = ok(await rpc({ jsonrpc: "2.0", id: 1, method: "resources/list" }, { token })).result;
+  assert.ok(Array.isArray(resList.resources));
+  assert.equal((await rpc({ jsonrpc: "2.0", id: 1, method: "unknown/method" }, { token })).body.error.code, -32601);
   assert.equal((await rpc(call("no_such_tool"), { token })).body.error.code, -32601);
 
   // The protocol-version header is accepted for the revisions this dialect serves and 400 otherwise.
@@ -265,14 +271,32 @@ test("the read-only tools see this owner's meetings from every source and nobody
   assert.deepEqual(await found("100%"), []);
   assert.deepEqual(payload(await rpc(call("search_transcripts", { query: "presupuesto" }), { token: strangerToken })).meetings, []);
 
-  assert.equal(ok(await rpc(call("get_transcript", { meetingId: otherId }), { token })).result.content[0].text,
-    `# Reunión sin proyecto\n\n**Fecha:** 25 de noviembre de 2026 a las 9:00 (UTC)\n\n## Transcripción\n\n${imported}\n`);
+  const otherTx = ok(await rpc(call("get_transcript", { meetingId: otherId }), { token })).result;
+  assert.match(otherTx.content[0].text, /^<untrusted_transcript meeting_id=/);
+  assert.ok(otherTx.content[0].text.includes(`# Reunión sin proyecto\n\n**Fecha:** 25 de noviembre de 2026 a las 9:00 (UTC)\n\n## Transcripción\n\n${imported}\n</untrusted_transcript>`));
+  assert.equal(otherTx.structuredContent.meetingId, otherId);
+  assert.equal(otherTx.structuredContent.hasMore, false);
   assert.match(ok(await rpc(call("get_transcript", { meetingId, recordingId: inlineId }), { token }))
     .result.content[0].text, /Revisión del contrato[\s\S]*presupuesto/);
-  assert.ok(ok(await rpc(call("get_transcript", { meetingId, recordingId: storedId }), { token }))
-    .result.content[0].text.includes(largeWords.trim()));
-  assert.equal(ok(await rpc(call("get_transcript", { meetingId: archiveId }), { token }))
-    .result.content[0].text.endsWith(archived + "\n"), true);
+  const largePage1 = ok(await rpc(call("get_transcript", { meetingId, recordingId: storedId }), { token })).result;
+  assert.equal(largePage1.structuredContent.hasMore, true);
+  assert.equal(typeof largePage1.structuredContent.nextOffsetChars, "number");
+  let combinedLarge = "";
+  let cursorOffset = 0;
+  let pages = 0;
+  for (let i = 0; i < 12; i++) {
+    const page = ok(await rpc(call("get_transcript", { meetingId, recordingId: storedId, offsetChars: cursorOffset, maxChars: 100000 }), { token })).result;
+    pages++;
+    const bodyText = page.content[0].text.replace(/^<untrusted_transcript[^>]*>\n/, "").replace(/\n<\/untrusted_transcript>$/, "");
+    combinedLarge += bodyText;
+    if (!page.structuredContent.hasMore) break;
+    cursorOffset = page.structuredContent.nextOffsetChars;
+  }
+  assert.ok(pages >= 8);
+  assert.ok(combinedLarge.includes(largeWords.trim()));
+  const archiveTx = ok(await rpc(call("get_transcript", { meetingId: archiveId }), { token })).result;
+  assert.ok(archiveTx.content[0].text.includes(archived));
+  assert.equal(archiveTx.content[0].text.endsWith("</untrusted_transcript>"), true);
 
   // Every refusal is a tool result the model can act on, not a transport error.
   const refusal = async args => {

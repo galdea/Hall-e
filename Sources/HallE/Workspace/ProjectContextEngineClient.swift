@@ -191,34 +191,313 @@ struct MeetingContextAnalysisResponse: Decodable, Equatable, Sendable {
         }
     }
 
+    struct DecisionsPassSummary: Decodable, Equatable, Sendable {
+        var attempted: Bool
+        var resolved: Int
+        var remaining: Int
+        var skippedReason: String?
+        var error: String?
+        var revisionId: String?
+        var suggestions: [String]
+        var contradictions: [String]
+
+        enum CodingKeys: String, CodingKey {
+            case attempted, resolved, remaining, skippedReason, error, revisionId, suggestions, contradictions
+        }
+
+        private enum SnakeCodingKeys: String, CodingKey {
+            case skippedReason = "skipped_reason"
+            case revisionId = "revision_id"
+        }
+
+        init(
+            attempted: Bool = false,
+            resolved: Int = 0,
+            remaining: Int = 0,
+            skippedReason: String? = nil,
+            error: String? = nil,
+            revisionId: String? = nil,
+            suggestions: [String] = [],
+            contradictions: [String] = []
+        ) {
+            self.attempted = attempted
+            self.resolved = resolved
+            self.remaining = remaining
+            self.skippedReason = skippedReason
+            self.error = error
+            self.revisionId = revisionId
+            self.suggestions = suggestions
+            self.contradictions = contradictions
+        }
+
+        init(from decoder: Decoder) throws {
+            let camel = try decoder.container(keyedBy: CodingKeys.self)
+            let snake = try decoder.container(keyedBy: SnakeCodingKeys.self)
+            attempted = (try? camel.decodeIfPresent(Bool.self, forKey: .attempted)) ?? false
+            resolved = (try? camel.decodeIfPresent(Int.self, forKey: .resolved)) ?? 0
+            remaining = (try? camel.decodeIfPresent(Int.self, forKey: .remaining)) ?? 0
+            skippedReason = (try? camel.decodeIfPresent(String.self, forKey: .skippedReason))
+                ?? (try? snake.decodeIfPresent(String.self, forKey: .skippedReason))
+            error = try? camel.decodeIfPresent(String.self, forKey: .error)
+            revisionId = (try? camel.decodeIfPresent(String.self, forKey: .revisionId))
+                ?? (try? snake.decodeIfPresent(String.self, forKey: .revisionId))
+            suggestions = (try? camel.decodeIfPresent([String].self, forKey: .suggestions)) ?? []
+            contradictions = (try? camel.decodeIfPresent([String].self, forKey: .contradictions)) ?? []
+        }
+    }
+
+    struct PlannerDraftSummary: Decodable, Equatable, Sendable {
+        struct Evidence: Decodable, Equatable, Sendable {
+            var sourceRef: String
+            var quote: String
+            var startMs: Int?
+            var endMs: Int?
+            var hasEvidence: Bool
+
+            enum CodingKeys: String, CodingKey {
+                case sourceRef, quote, startMs, endMs, hasEvidence
+            }
+
+            init(
+                sourceRef: String = "",
+                quote: String = "",
+                startMs: Int? = nil,
+                endMs: Int? = nil,
+                hasEvidence: Bool = false
+            ) {
+                self.sourceRef = sourceRef
+                self.quote = quote
+                self.startMs = startMs
+                self.endMs = endMs
+                self.hasEvidence = hasEvidence
+            }
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                sourceRef = (try? c.decodeIfPresent(String.self, forKey: .sourceRef)) ?? ""
+                quote = (try? c.decodeIfPresent(String.self, forKey: .quote)) ?? ""
+                startMs = try? c.decodeIfPresent(Int.self, forKey: .startMs)
+                endMs = try? c.decodeIfPresent(Int.self, forKey: .endMs)
+                hasEvidence = (try? c.decodeIfPresent(Bool.self, forKey: .hasEvidence)) ?? false
+            }
+        }
+
+        struct TaskDraft: Decodable, Equatable, Sendable, Identifiable {
+            var id: String
+            var title: String
+            var status: String
+            var ownerDisplay: String?
+            var ownerPersonId: String?
+            var ownerConfirmed: Bool
+            var dueDate: String?
+            var ambiguousDate: Bool
+            var conditional: Bool
+            var requiresHumanConfirmation: Bool
+            var evidence: Evidence?
+
+            enum CodingKeys: String, CodingKey {
+                case id, title, status, ownerDisplay, ownerPersonId, ownerConfirmed
+                case dueDate, ambiguousDate, conditional, requiresHumanConfirmation, evidence
+            }
+
+            init(
+                id: String = "",
+                title: String = "",
+                status: String = "needs_confirmation",
+                ownerDisplay: String? = nil,
+                ownerPersonId: String? = nil,
+                ownerConfirmed: Bool = false,
+                dueDate: String? = nil,
+                ambiguousDate: Bool = true,
+                conditional: Bool = false,
+                requiresHumanConfirmation: Bool = true,
+                evidence: Evidence? = nil
+            ) {
+                self.id = id
+                self.title = title
+                self.status = status
+                self.ownerDisplay = ownerDisplay
+                self.ownerPersonId = ownerPersonId
+                self.ownerConfirmed = ownerConfirmed
+                self.dueDate = dueDate
+                self.ambiguousDate = ambiguousDate
+                self.conditional = conditional
+                self.requiresHumanConfirmation = requiresHumanConfirmation
+                self.evidence = evidence
+            }
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                id = (try? c.decodeIfPresent(String.self, forKey: .id)) ?? ""
+                title = (try? c.decodeIfPresent(String.self, forKey: .title)) ?? ""
+                status = (try? c.decodeIfPresent(String.self, forKey: .status)) ?? "needs_confirmation"
+                ownerDisplay = try? c.decodeIfPresent(String.self, forKey: .ownerDisplay)
+                ownerPersonId = try? c.decodeIfPresent(String.self, forKey: .ownerPersonId)
+                ownerConfirmed = (try? c.decodeIfPresent(Bool.self, forKey: .ownerConfirmed)) ?? false
+                dueDate = try? c.decodeIfPresent(String.self, forKey: .dueDate)
+                ambiguousDate = (try? c.decodeIfPresent(Bool.self, forKey: .ambiguousDate)) ?? false
+                conditional = (try? c.decodeIfPresent(Bool.self, forKey: .conditional)) ?? false
+                requiresHumanConfirmation = (try? c.decodeIfPresent(Bool.self, forKey: .requiresHumanConfirmation)) ?? true
+                evidence = try? c.decodeIfPresent(Evidence.self, forKey: .evidence)
+            }
+        }
+
+        struct DecisionDraft: Decodable, Equatable, Sendable, Identifiable {
+            var id: String
+            var decision: String
+            var status: String
+            var requiresHumanConfirmation: Bool
+            var evidence: Evidence?
+
+            enum CodingKeys: String, CodingKey {
+                case id, decision, status, requiresHumanConfirmation, evidence
+            }
+
+            init(
+                id: String = "",
+                decision: String = "",
+                status: String = "pending_human_review",
+                requiresHumanConfirmation: Bool = true,
+                evidence: Evidence? = nil
+            ) {
+                self.id = id
+                self.decision = decision
+                self.status = status
+                self.requiresHumanConfirmation = requiresHumanConfirmation
+                self.evidence = evidence
+            }
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                id = (try? c.decodeIfPresent(String.self, forKey: .id)) ?? ""
+                decision = (try? c.decodeIfPresent(String.self, forKey: .decision)) ?? ""
+                status = (try? c.decodeIfPresent(String.self, forKey: .status)) ?? "pending_human_review"
+                requiresHumanConfirmation = (try? c.decodeIfPresent(Bool.self, forKey: .requiresHumanConfirmation)) ?? true
+                evidence = try? c.decodeIfPresent(Evidence.self, forKey: .evidence)
+            }
+        }
+
+        struct GeminiDecisions: Decodable, Equatable, Sendable {
+            var enabled: Bool
+            var executed: Bool
+            var suggestions: [String]
+            var contradictions: [String]
+            var skippedReason: String?
+            var overwroteTranscript: Bool
+
+            enum CodingKeys: String, CodingKey {
+                case enabled, executed, suggestions, contradictions, skippedReason, overwroteTranscript
+            }
+
+            init(
+                enabled: Bool = false,
+                executed: Bool = false,
+                suggestions: [String] = [],
+                contradictions: [String] = [],
+                skippedReason: String? = nil,
+                overwroteTranscript: Bool = false
+            ) {
+                self.enabled = enabled
+                self.executed = executed
+                self.suggestions = suggestions
+                self.contradictions = contradictions
+                self.skippedReason = skippedReason
+                self.overwroteTranscript = overwroteTranscript
+            }
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                enabled = (try? c.decodeIfPresent(Bool.self, forKey: .enabled)) ?? false
+                executed = (try? c.decodeIfPresent(Bool.self, forKey: .executed)) ?? false
+                suggestions = (try? c.decodeIfPresent([String].self, forKey: .suggestions)) ?? []
+                contradictions = (try? c.decodeIfPresent([String].self, forKey: .contradictions)) ?? []
+                skippedReason = try? c.decodeIfPresent(String.self, forKey: .skippedReason)
+                overwroteTranscript = (try? c.decodeIfPresent(Bool.self, forKey: .overwroteTranscript)) ?? false
+            }
+        }
+
+        var sessionId: String
+        var reviewState: String
+        var tasks: [TaskDraft]
+        var decisions: [DecisionDraft]
+        var geminiDecisions: GeminiDecisions?
+        var transcriptPreservedUntouched: Bool
+
+        enum CodingKeys: String, CodingKey {
+            case sessionId, reviewState, tasks, decisions, geminiDecisions, transcriptPreservedUntouched
+        }
+
+        init(
+            sessionId: String = "",
+            reviewState: String = "draft",
+            tasks: [TaskDraft] = [],
+            decisions: [DecisionDraft] = [],
+            geminiDecisions: GeminiDecisions? = nil,
+            transcriptPreservedUntouched: Bool = true
+        ) {
+            self.sessionId = sessionId
+            self.reviewState = reviewState
+            self.tasks = tasks
+            self.decisions = decisions
+            self.geminiDecisions = geminiDecisions
+            self.transcriptPreservedUntouched = transcriptPreservedUntouched
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            sessionId = (try? c.decodeIfPresent(String.self, forKey: .sessionId)) ?? ""
+            reviewState = (try? c.decodeIfPresent(String.self, forKey: .reviewState)) ?? "draft"
+            tasks = (try? c.decodeIfPresent([TaskDraft].self, forKey: .tasks)) ?? []
+            decisions = (try? c.decodeIfPresent([DecisionDraft].self, forKey: .decisions)) ?? []
+            geminiDecisions = try? c.decodeIfPresent(GeminiDecisions.self, forKey: .geminiDecisions)
+            transcriptPreservedUntouched = (try? c.decodeIfPresent(Bool.self, forKey: .transcriptPreservedUntouched)) ?? true
+        }
+    }
+
     var meetingId: String
     var analysis: AnalysisSummary
     var persisted: PersistedSummary
     var pendingReviewFindings: [MeetingFindingRecord]?
+    var decisionsPass: DecisionsPassSummary?
+    var planner: PlannerDraftSummary?
 
     enum CodingKeys: String, CodingKey {
         case meetingId, analysis, persisted
         case pendingReviewFindings = "pending_review_findings"
+        case decisionsPass = "decisions_pass"
+        case planner
+    }
+
+    private enum CamelCodingKeys: String, CodingKey {
+        case decisionsPass
     }
 
     init(
         meetingId: String,
         analysis: AnalysisSummary = AnalysisSummary(),
         persisted: PersistedSummary = PersistedSummary(),
-        pendingReviewFindings: [MeetingFindingRecord]? = nil
+        pendingReviewFindings: [MeetingFindingRecord]? = nil,
+        decisionsPass: DecisionsPassSummary? = nil,
+        planner: PlannerDraftSummary? = nil
     ) {
         self.meetingId = meetingId
         self.analysis = analysis
         self.persisted = persisted
         self.pendingReviewFindings = pendingReviewFindings
+        self.decisionsPass = decisionsPass
+        self.planner = planner
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        let camel = try decoder.container(keyedBy: CamelCodingKeys.self)
         meetingId = try container.decode(String.self, forKey: .meetingId)
         analysis = try container.decodeIfPresent(AnalysisSummary.self, forKey: .analysis) ?? AnalysisSummary()
         persisted = try container.decodeIfPresent(PersistedSummary.self, forKey: .persisted) ?? PersistedSummary()
         pendingReviewFindings = try container.decodeIfPresent([MeetingFindingRecord].self, forKey: .pendingReviewFindings)
+        decisionsPass = (try? container.decodeIfPresent(DecisionsPassSummary.self, forKey: .decisionsPass))
+            ?? (try? camel.decodeIfPresent(DecisionsPassSummary.self, forKey: .decisionsPass))
+        planner = try? container.decodeIfPresent(PlannerDraftSummary.self, forKey: .planner)
     }
 }
 
@@ -497,13 +776,109 @@ struct ResolveMeetingFindingResponse: Codable, Equatable, Sendable {
     }
 }
 
+struct ProjectContextV2Project: Codable, Equatable, Sendable {
+    var id: String
+    var name: String
+    var org: String?
+    var role: String?
+    var historicalScope: String?
+    var summary: String?
+    var activeGoals: [String]?
+    var keyEntities: [String]?
+    var disambiguationHints: String?
+    var domains: [String]?
+    var aliases: [String]?
+    var initiatives: [String]?
+}
+
+struct ProjectContextV2Counts: Codable, Equatable, Sendable {
+    var blocked: Int?
+    var openTasks: Int?
+    var completedTasks: Int?
+    var activeDecisions: Int?
+    var unverifiedClaims: Int?
+    var ideas: Int?
+    var pendingReview: Int?
+    var meetings: Int?
+    var emails: Int?
+}
+
+struct ProjectContextV2Capabilities: Codable, Equatable, Sendable {
+    var read: Bool?
+    var export: Bool?
+    var write: Bool?
+    var publish: Bool?
+}
+
+struct ProjectContextV2SourceRef: Codable, Equatable, Sendable {
+    var type: String?
+    var id: String?
+    var segmentId: String?
+    var occurredAt: String?
+    var quote: String?
+}
+
+struct ProjectContextV2Entity: Codable, Equatable, Identifiable, Sendable {
+    var id: String
+    var title: String?
+    var subject: String?
+    var summary: String?
+    var date: String?
+    var status: String?
+    var kind: String?
+    var claimStatus: String?
+    var priority: String?
+    var ownerId: String?
+    var ownerPersonId: String?
+    var ownerName: String?
+    var dependsOn: [String]?
+    var blocks: [String]?
+    var supersedesId: String?
+    var addressesId: String?
+    var verifiedByIds: [String]?
+    var repoFullName: String?
+    var sourceRef: String?
+    var excerptQuote: String?
+    var untrusted: Bool?
+    var source: ProjectContextV2SourceRef?
+}
+
+struct ProjectContextV2Meeting: Codable, Equatable, Identifiable, Sendable {
+    var id: String
+    var title: String?
+    var date: String?
+    var source: String?
+    var initiatives: [String]?
+}
+
+struct ProjectContextV2Entities: Codable, Equatable, Sendable {
+    var tasks: [ProjectContextV2Entity]?
+    var decisions: [ProjectContextV2Entity]?
+    var evidence: [ProjectContextV2Entity]?
+    var interviews: [ProjectContextV2Entity]?
+    var ideas: [ProjectContextV2Entity]?
+    var meetings: [ProjectContextV2Meeting]?
+    var emails: [ProjectContextV2Entity]?
+}
+
+struct ProjectContextV2StructuredContent: Codable, Equatable, Sendable {
+    var schema: String?
+    var project: ProjectContextV2Project?
+    var implementationVerified: Bool?
+    var counts: ProjectContextV2Counts?
+    var entities: ProjectContextV2Entities?
+    var truncated: [String: Int]?
+    var capabilities: ProjectContextV2Capabilities?
+}
+
 /// Response returned by GET /account/v1/context/projects/:id/bundle.
 struct ProjectLivingBundlePayload: Codable, Equatable, Sendable {
+    var schema: String?
     var projectId: String
     var projectName: String
-    var contextMarkdown: String
-    var tasksMarkdown: String
-    var decisionsMarkdown: String
+    var contextMarkdown: String?
+    var tasksMarkdown: String?
+    var decisionsMarkdown: String?
     var projectMarkdown: String?
     var ownerUserId: String?
     var role: SharedProjectRole?
@@ -511,21 +886,40 @@ struct ProjectLivingBundlePayload: Codable, Equatable, Sendable {
     var publicationsCount: Int?
     var implementationVerified: Bool?
     var epistemicHierarchy: EpistemicHierarchyBlock?
+    var project: ProjectContextV2Project?
+    var counts: ProjectContextV2Counts?
+    var entities: ProjectContextV2Entities?
+    var truncated: [String: Int]?
+    var capabilities: ProjectContextV2Capabilities?
+    var structuredContent: ProjectContextV2StructuredContent?
+
+    var effectiveSchema: String? { schema ?? structuredContent?.schema }
+    var effectiveCounts: ProjectContextV2Counts? { counts ?? structuredContent?.counts }
+    var effectiveEntities: ProjectContextV2Entities? { entities ?? structuredContent?.entities }
+    var effectiveTruncated: [String: Int]? { truncated ?? structuredContent?.truncated }
 
     init(
+        schema: String? = nil,
         projectId: String,
         projectName: String,
-        contextMarkdown: String,
-        tasksMarkdown: String,
-        decisionsMarkdown: String,
+        contextMarkdown: String? = nil,
+        tasksMarkdown: String? = nil,
+        decisionsMarkdown: String? = nil,
         projectMarkdown: String? = nil,
         ownerUserId: String? = nil,
         role: SharedProjectRole? = nil,
         historicalScope: SharedProjectHistoricalScope? = nil,
         publicationsCount: Int? = nil,
         implementationVerified: Bool? = nil,
-        epistemicHierarchy: EpistemicHierarchyBlock? = nil
+        epistemicHierarchy: EpistemicHierarchyBlock? = nil,
+        project: ProjectContextV2Project? = nil,
+        counts: ProjectContextV2Counts? = nil,
+        entities: ProjectContextV2Entities? = nil,
+        truncated: [String: Int]? = nil,
+        capabilities: ProjectContextV2Capabilities? = nil,
+        structuredContent: ProjectContextV2StructuredContent? = nil
     ) {
+        self.schema = schema
         self.projectId = projectId
         self.projectName = projectName
         self.contextMarkdown = contextMarkdown
@@ -538,6 +932,12 @@ struct ProjectLivingBundlePayload: Codable, Equatable, Sendable {
         self.publicationsCount = publicationsCount
         self.implementationVerified = implementationVerified
         self.epistemicHierarchy = epistemicHierarchy
+        self.project = project
+        self.counts = counts
+        self.entities = entities
+        self.truncated = truncated
+        self.capabilities = capabilities
+        self.structuredContent = structuredContent
     }
 }
 
@@ -721,9 +1121,15 @@ enum ProjectContextEngineClient {
         let folderName = safeFolderName(bundle.projectName)
         let projectDir = root.appendingPathComponent(folderName, isDirectory: true)
         try FileManager.default.createDirectory(at: projectDir, withIntermediateDirectories: true)
-        try bundle.contextMarkdown.write(to: projectDir.appendingPathComponent("CONTEXT.md"), atomically: true, encoding: .utf8)
-        try bundle.tasksMarkdown.write(to: projectDir.appendingPathComponent("TASKS.md"), atomically: true, encoding: .utf8)
-        try bundle.decisionsMarkdown.write(to: projectDir.appendingPathComponent("DECISIONS.md"), atomically: true, encoding: .utf8)
+        if let contextMarkdown = bundle.contextMarkdown {
+            try contextMarkdown.write(to: projectDir.appendingPathComponent("CONTEXT.md"), atomically: true, encoding: .utf8)
+        }
+        if let tasksMarkdown = bundle.tasksMarkdown {
+            try tasksMarkdown.write(to: projectDir.appendingPathComponent("TASKS.md"), atomically: true, encoding: .utf8)
+        }
+        if let decisionsMarkdown = bundle.decisionsMarkdown {
+            try decisionsMarkdown.write(to: projectDir.appendingPathComponent("DECISIONS.md"), atomically: true, encoding: .utf8)
+        }
         if let projectMarkdown = bundle.projectMarkdown, !projectMarkdown.isEmpty {
             try projectMarkdown.write(to: projectDir.appendingPathComponent("PROJECT.md"), atomically: true, encoding: .utf8)
         }
@@ -797,7 +1203,18 @@ enum ProjectContextEngineClient {
 
     /// Safe ceiling below the Coordinator Worker's 512 KiB request-body limit.
     static let maxAnalyzePayloadBytes = 508 * 1024
+    static let analyzeTimeoutInterval: TimeInterval = 120
     private static let analyzeTruncationSuffix = "\n\n[transcript truncated to fit 512 KiB limit]"
+
+    static let analyzeSession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies = false
+        config.urlCredentialStorage = nil
+        config.urlCache = nil
+        config.timeoutIntervalForRequest = analyzeTimeoutInterval
+        config.timeoutIntervalForResource = analyzeTimeoutInterval
+        return URLSession(configuration: config, delegate: AccountRedirectPolicy(), delegateQueue: nil)
+    }()
 
     /// Triggers 2-layer ImbaBrain cloud context analysis for a completed meeting transcript.
     /// Truncates oversized transcripts cleanly to stay under the Worker's 512 KiB body limit.
@@ -806,7 +1223,7 @@ enum ProjectContextEngineClient {
         bearerToken: String,
         meetingId: String,
         request: MeetingContextAnalysisRequest,
-        session: URLSession = .shared,
+        session: URLSession = analyzeSession,
         maxPayloadBytes: Int = maxAnalyzePayloadBytes
     ) async throws -> MeetingContextAnalysisResponse {
         let normalizedMeetingId = try requirePathID(normalizeMeetingId(meetingId), label: "meetingId")
@@ -819,6 +1236,7 @@ enum ProjectContextEngineClient {
             path: "account/v1/context/meetings/\(normalizedMeetingId)/analyze",
             body: body,
             projectIdForPurge: nil,
+            timeoutInterval: analyzeTimeoutInterval,
             session: session,
             onMembershipRevoked: nil
         )
@@ -942,6 +1360,32 @@ enum ProjectContextEngineClient {
         return returned
     }
 
+    private static func serializeNearbyMeetings(_ meetings: [NearbyScheduledMeeting], includeAttendees: Bool) -> [[String: Any]] {
+        meetings.prefix(5).map { meeting in
+            var item: [String: Any] = [
+                "dedupKey": meeting.dedupKey,
+                "title": meeting.title,
+                "startTs": meeting.startTs,
+                "endTs": meeting.endTs,
+                "minutesDelta": meeting.minutesDelta,
+                "organizerEmail": meeting.organizerEmail,
+            ]
+            if includeAttendees && !meeting.attendees.isEmpty {
+                item["attendees"] = meeting.attendees.prefix(20).map { attendee -> [String: Any] in
+                    var dict: [String: Any] = [:]
+                    if let name = attendee.name { dict["name"] = name }
+                    if let email = attendee.email { dict["email"] = email }
+                    return dict
+                }
+            } else {
+                item["attendees"] = [] as [[String: Any]]
+            }
+            if let recId = meeting.recommendedProjectId { item["recommendedProjectId"] = recId }
+            if let recName = meeting.recommendedProjectName { item["recommendedProjectName"] = recName }
+            return item
+        }
+    }
+
     static func boundedAnalyzeBody(
         request: MeetingContextAnalysisRequest,
         maxPayloadBytes: Int = maxAnalyzePayloadBytes
@@ -961,8 +1405,14 @@ enum ProjectContextEngineClient {
             "winnerAccountEmail": request.winnerAccountEmail,
             "calendarId": request.calendarId,
         ]
+        if let startedAt = request.startedAt?.trimmingCharacters(in: .whitespacesAndNewlines), !startedAt.isEmpty {
+            body["startedAt"] = startedAt
+        }
         if !request.descriptionText.isEmpty {
             body["descriptionText"] = request.descriptionText
+        }
+        if let nearbyMeetings = request.nearbyMeetings, !nearbyMeetings.isEmpty {
+            body["nearbyMeetings"] = serializeNearbyMeetings(nearbyMeetings, includeAttendees: true)
         }
 
         if try JSONSerialization.data(withJSONObject: body).count <= maxPayloadBytes {
@@ -983,9 +1433,31 @@ enum ProjectContextEngineClient {
             }
         }
 
+        // If nearbyMeetings alone prevents leaving room for at least a minimal transcript,
+        // first compact (strip attendee details) and then drop if the budget is very tight.
         let utf8 = trimmedTranscript.utf8
         let firstCharacterEnd = trimmedTranscript.index(after: trimmedTranscript.startIndex)
         let minPrefixBytes = max(1, utf8.distance(from: utf8.startIndex, to: firstCharacterEnd))
+
+        func minimalBodyFits() -> Bool {
+            var probe = body
+            probe["transcriptText"] = String(trimmedTranscript[..<firstCharacterEnd])
+            return ((try? JSONSerialization.data(withJSONObject: probe).count) ?? Int.max) <= maxPayloadBytes
+        }
+
+        if let nearbyMeetings = request.nearbyMeetings, !nearbyMeetings.isEmpty, !minimalBodyFits() {
+            body["nearbyMeetings"] = serializeNearbyMeetings(nearbyMeetings, includeAttendees: false)
+            if !minimalBodyFits() {
+                body.removeValue(forKey: "nearbyMeetings")
+            }
+        }
+        if !minimalBodyFits() {
+            body.removeValue(forKey: "descriptionText")
+            if !minimalBodyFits() {
+                body.removeValue(forKey: "startedAt")
+            }
+        }
+
         var low = minPrefixBytes
         var high = utf8.count
         var bestPrefixEnd: String.Index?
@@ -1923,6 +2395,92 @@ enum ProjectContextEngineClient {
         ).item
     }
 
+    static func updateContextItem(
+        origin: URL,
+        bearerToken: String,
+        projectId: String,
+        itemId: String,
+        request: UpdateEpistemicContextItemRequest,
+        session: URLSession = .shared,
+        onMembershipRevoked: MembershipRevocationHandler? = nil
+    ) async throws -> EpistemicContextItem {
+        let safeProject = try requirePathID(projectId, label: "projectId")
+        let safeItem = try requirePathID(itemId, label: "itemId")
+        var body: [String: Any] = [:]
+        if let ownerUserId = request.ownerUserId, !ownerUserId.isEmpty { body["ownerUserId"] = ownerUserId }
+        if let claimStatus = request.claimStatus { body["claimStatus"] = claimStatus.rawValue }
+        if let title = request.title {
+            let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cleanTitle.isEmpty else {
+                throw ProjectContextClientError.epistemicValidation(
+                    PublicUICopy.text("Title cannot be empty.", "El título no puede estar vacío.")
+                )
+            }
+            body["title"] = cleanTitle
+        }
+        if let bodyMd = request.bodyMd { body["bodyMd"] = bodyMd }
+        if let supersedes = request.supersedesItemId { body["supersedesItemId"] = supersedes }
+        if let addresses = request.addressesItemId { body["addressesItemId"] = addresses }
+        if let sourceType = request.sourceType { body["sourceType"] = sourceType }
+        if let sourceId = request.sourceId { body["sourceId"] = sourceId }
+        if let sourceRef = request.sourceRef { body["sourceRef"] = sourceRef }
+        if let repoFullName = request.repoFullName { body["repoFullName"] = repoFullName }
+        if let excerptQuote = request.excerptQuote {
+            let cleanQuote = excerptQuote.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cleanQuote.isEmpty else {
+                throw ProjectContextClientError.epistemicValidation(
+                    PublicUICopy.text("Citation quote cannot be empty.", "La cita de respaldo no puede estar vacía.")
+                )
+            }
+            body["excerptQuote"] = cleanQuote
+        }
+        if let untrustedEvidence = request.untrustedEvidence { body["untrustedEvidence"] = untrustedEvidence }
+        if let visibility = request.visibility { body["visibility"] = visibility.rawValue }
+        if let expectedRevision = request.expectedRevision { body["expectedRevision"] = expectedRevision }
+
+        struct Wrapper: Decodable { let item: EpistemicContextItem }
+        return try await sendJSON(
+            Wrapper.self,
+            origin: origin,
+            bearerToken: bearerToken,
+            method: "PATCH",
+            path: "account/v1/context/projects/\(safeProject)/context-items/\(safeItem)",
+            body: body,
+            projectIdForPurge: safeProject,
+            session: session,
+            onMembershipRevoked: onMembershipRevoked
+        ).item
+    }
+
+    @discardableResult
+    static func revokeContextItem(
+        origin: URL,
+        bearerToken: String,
+        projectId: String,
+        itemId: String,
+        ownerUserId: String? = nil,
+        session: URLSession = .shared,
+        onMembershipRevoked: MembershipRevocationHandler? = nil
+    ) async throws -> RevokeEpistemicContextItemResponse {
+        let safeProject = try requirePathID(projectId, label: "projectId")
+        let safeItem = try requirePathID(itemId, label: "itemId")
+        var query: [URLQueryItem] = []
+        if let ownerUserId, !ownerUserId.isEmpty {
+            query.append(URLQueryItem(name: "ownerUserId", value: ownerUserId))
+        }
+        return try await sendJSON(
+            RevokeEpistemicContextItemResponse.self,
+            origin: origin,
+            bearerToken: bearerToken,
+            method: "DELETE",
+            path: "account/v1/context/projects/\(safeProject)/context-items/\(safeItem)",
+            query: query,
+            projectIdForPurge: safeProject,
+            session: session,
+            onMembershipRevoked: onMembershipRevoked
+        )
+    }
+
     static func fetchProjectBundle(
         origin: URL,
         bearerToken: String,
@@ -1947,6 +2505,383 @@ enum ProjectContextEngineClient {
             session: session,
             onMembershipRevoked: onMembershipRevoked
         )
+    }
+
+    // MARK: - Ontology Sync: Project Cards, Organizations, and People
+
+    struct CloudProjectCard: Codable, Equatable, Sendable {
+        var projectId: String
+        var organizationId: String?
+        var summary: String
+        var activeGoals: [String]
+        var keyEntities: [String]
+        var domains: [String]
+        var aliases: [String]
+        var disambiguationHints: String
+        var antiSignals: [String]
+        var revision: Int
+        var updatedAt: String
+    }
+
+    struct CloudProjectCardResponse: Codable, Equatable, Sendable {
+        var ok: Bool
+        var projectId: String
+        var ownerUserId: String
+        var restricted: Bool?
+        var card: CloudProjectCard?
+    }
+
+    struct UpsertCloudProjectCardRequest: Equatable, Sendable {
+        var ownerUserId: String?
+        var organizationId: String?
+        var clearOrganization: Bool
+        var summary: String?
+        var activeGoals: [String]?
+        var keyEntities: [String]?
+        var domains: [String]?
+        var aliases: [String]?
+        var disambiguationHints: String?
+        var antiSignals: [String]?
+
+        init(
+            ownerUserId: String? = nil,
+            organizationId: String? = nil,
+            clearOrganization: Bool = false,
+            summary: String? = nil,
+            activeGoals: [String]? = nil,
+            keyEntities: [String]? = nil,
+            domains: [String]? = nil,
+            aliases: [String]? = nil,
+            disambiguationHints: String? = nil,
+            antiSignals: [String]? = nil
+        ) {
+            self.ownerUserId = ownerUserId
+            self.organizationId = organizationId
+            self.clearOrganization = clearOrganization
+            self.summary = summary
+            self.activeGoals = activeGoals
+            self.keyEntities = keyEntities
+            self.domains = domains
+            self.aliases = aliases
+            self.disambiguationHints = disambiguationHints
+            self.antiSignals = antiSignals
+        }
+    }
+
+    struct CloudOrganization: Codable, Equatable, Identifiable, Sendable {
+        var id: String
+        var name: String
+        var kind: String
+        var notes: String
+        var archived: Bool?
+        var revision: Int?
+        var updatedAt: String?
+
+        init(
+            id: String = UUID().uuidString.lowercased(),
+            name: String,
+            kind: String = "client",
+            notes: String = "",
+            archived: Bool? = false,
+            revision: Int? = nil,
+            updatedAt: String? = nil
+        ) {
+            self.id = id
+            self.name = name
+            self.kind = kind
+            self.notes = notes
+            self.archived = archived
+            self.revision = revision
+            self.updatedAt = updatedAt
+        }
+    }
+
+    struct CloudPersonProjectRole: Codable, Equatable, Sendable {
+        var projectId: String
+        var role: String
+        var updatedAt: String?
+
+        init(projectId: String, role: String, updatedAt: String? = nil) {
+            self.projectId = projectId
+            self.role = role
+            self.updatedAt = updatedAt
+        }
+    }
+
+    struct CloudPerson: Codable, Equatable, Identifiable, Sendable {
+        var id: String
+        var name: String
+        var aliases: [String]
+        var emails: [String]
+        var archived: Bool
+        var notes: String
+        var revision: Int?
+        var projectRoles: [CloudPersonProjectRole]
+        var updatedAt: String?
+
+        init(
+            id: String = UUID().uuidString.lowercased(),
+            name: String,
+            aliases: [String] = [],
+            emails: [String] = [],
+            archived: Bool = false,
+            notes: String = "",
+            revision: Int? = nil,
+            projectRoles: [CloudPersonProjectRole] = [],
+            updatedAt: String? = nil
+        ) {
+            self.id = id
+            self.name = name
+            self.aliases = aliases
+            self.emails = emails
+            self.archived = archived
+            self.notes = notes
+            self.revision = revision
+            self.projectRoles = projectRoles
+            self.updatedAt = updatedAt
+        }
+    }
+
+    struct CloudPeopleSyncResponse: Codable, Equatable, Sendable {
+        var ok: Bool
+        var syncedCount: Int
+        var people: [CloudPerson]
+    }
+
+    static func fetchProjectCard(
+        origin: URL,
+        bearerToken: String,
+        projectId: String,
+        ownerUserId: String? = nil,
+        session: URLSession = .shared,
+        onMembershipRevoked: MembershipRevocationHandler? = nil
+    ) async throws -> CloudProjectCardResponse {
+        let safeProject = try requirePathID(projectId, label: "projectId")
+        var query: [URLQueryItem] = []
+        if let ownerUserId, !ownerUserId.isEmpty {
+            query.append(URLQueryItem(name: "ownerUserId", value: ownerUserId))
+        }
+        return try await sendJSON(
+            CloudProjectCardResponse.self,
+            origin: origin,
+            bearerToken: bearerToken,
+            method: "GET",
+            path: "account/v1/context/projects/\(safeProject)/card",
+            query: query,
+            projectIdForPurge: safeProject,
+            session: session,
+            onMembershipRevoked: onMembershipRevoked
+        )
+    }
+
+    static func upsertProjectCard(
+        origin: URL,
+        bearerToken: String,
+        projectId: String,
+        request: UpsertCloudProjectCardRequest,
+        session: URLSession = .shared,
+        onMembershipRevoked: MembershipRevocationHandler? = nil
+    ) async throws -> CloudProjectCardResponse {
+        let safeProject = try requirePathID(projectId, label: "projectId")
+        var body: [String: Any] = [:]
+        if let ownerUserId = request.ownerUserId, !ownerUserId.isEmpty { body["ownerUserId"] = ownerUserId }
+        if request.clearOrganization {
+            body["organizationId"] = NSNull()
+        } else if let organizationId = request.organizationId {
+            body["organizationId"] = organizationId
+        }
+        if let summary = request.summary { body["summary"] = summary }
+        if let activeGoals = request.activeGoals { body["activeGoals"] = activeGoals }
+        if let keyEntities = request.keyEntities { body["keyEntities"] = keyEntities }
+        if let domains = request.domains { body["domains"] = domains }
+        if let aliases = request.aliases { body["aliases"] = aliases }
+        if let hints = request.disambiguationHints { body["disambiguationHints"] = hints }
+        if let antiSignals = request.antiSignals { body["antiSignals"] = antiSignals }
+        return try await sendJSON(
+            CloudProjectCardResponse.self,
+            origin: origin,
+            bearerToken: bearerToken,
+            method: "PUT",
+            path: "account/v1/context/projects/\(safeProject)/card",
+            body: body,
+            projectIdForPurge: safeProject,
+            session: session,
+            onMembershipRevoked: onMembershipRevoked
+        )
+    }
+
+    static func listOrganizations(
+        origin: URL,
+        bearerToken: String,
+        session: URLSession = .shared
+    ) async throws -> [CloudOrganization] {
+        struct Wrapper: Decodable { let organizations: [CloudOrganization] }
+        return try await sendJSON(
+            Wrapper.self,
+            origin: origin,
+            bearerToken: bearerToken,
+            method: "GET",
+            path: "account/v1/context/organizations",
+            projectIdForPurge: nil,
+            session: session,
+            onMembershipRevoked: nil
+        ).organizations
+    }
+
+    static func upsertOrganization(
+        origin: URL,
+        bearerToken: String,
+        organization: CloudOrganization,
+        session: URLSession = .shared
+    ) async throws -> CloudOrganization {
+        let cleanName = organization.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanName.isEmpty else {
+            throw ProjectContextClientError.invalidRequest("Organization name is required.")
+        }
+        let safeId = try requirePathID(organization.id, label: "organizationId")
+        var body: [String: Any] = [
+            "id": safeId,
+            "name": cleanName,
+            "kind": organization.kind,
+            "notes": organization.notes,
+        ]
+        if let archived = organization.archived {
+            body["archived"] = archived
+        }
+        struct Wrapper: Decodable { let organization: CloudOrganization }
+        return try await sendJSON(
+            Wrapper.self,
+            origin: origin,
+            bearerToken: bearerToken,
+            method: "POST",
+            path: "account/v1/context/organizations",
+            body: body,
+            projectIdForPurge: nil,
+            session: session,
+            onMembershipRevoked: nil
+        ).organization
+    }
+
+    static func listPeople(
+        origin: URL,
+        bearerToken: String,
+        includeArchived: Bool = false,
+        session: URLSession = .shared
+    ) async throws -> [CloudPerson] {
+        struct Wrapper: Decodable { let people: [CloudPerson] }
+        let query = includeArchived ? [URLQueryItem(name: "includeArchived", value: "true")] : []
+        return try await sendJSON(
+            Wrapper.self,
+            origin: origin,
+            bearerToken: bearerToken,
+            method: "GET",
+            path: "account/v1/context/people",
+            query: query,
+            projectIdForPurge: nil,
+            session: session,
+            onMembershipRevoked: nil
+        ).people
+    }
+
+    static func upsertPerson(
+        origin: URL,
+        bearerToken: String,
+        person: CloudPerson,
+        session: URLSession = .shared
+    ) async throws -> CloudPerson {
+        let cleanName = person.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanName.isEmpty else {
+            throw ProjectContextClientError.invalidRequest("Person name is required.")
+        }
+        let safeId = try requirePathID(person.id, label: "personId")
+        let body: [String: Any] = [
+            "id": safeId,
+            "name": cleanName,
+            "aliases": person.aliases,
+            "emails": person.emails,
+            "archived": person.archived,
+            "notes": person.notes,
+            "projectRoles": person.projectRoles.map {
+                ["projectId": $0.projectId, "role": $0.role]
+            },
+        ]
+        struct Wrapper: Decodable { let person: CloudPerson }
+        return try await sendJSON(
+            Wrapper.self,
+            origin: origin,
+            bearerToken: bearerToken,
+            method: "POST",
+            path: "account/v1/context/people",
+            body: body,
+            projectIdForPurge: nil,
+            session: session,
+            onMembershipRevoked: nil
+        ).person
+    }
+
+    static func syncPeople(
+        origin: URL,
+        bearerToken: String,
+        people: [CloudPerson],
+        replaceMissing: Bool = false,
+        session: URLSession = .shared
+    ) async throws -> CloudPeopleSyncResponse {
+        let entries: [[String: Any]] = people.map { person in
+            [
+                "id": person.id,
+                "name": person.name,
+                "aliases": person.aliases,
+                "emails": person.emails,
+                "archived": person.archived,
+                "notes": person.notes,
+                "projectRoles": person.projectRoles.map {
+                    ["projectId": $0.projectId, "role": $0.role]
+                },
+            ]
+        }
+        let body: [String: Any] = [
+            "people": entries,
+            "replaceMissing": replaceMissing,
+        ]
+        return try await sendJSON(
+            CloudPeopleSyncResponse.self,
+            origin: origin,
+            bearerToken: bearerToken,
+            method: "POST",
+            path: "account/v1/context/people/sync",
+            body: body,
+            projectIdForPurge: nil,
+            session: session,
+            onMembershipRevoked: nil
+        )
+    }
+
+    static func upsertPersonProjectRole(
+        origin: URL,
+        bearerToken: String,
+        personId: String,
+        projectId: String,
+        role: String,
+        session: URLSession = .shared
+    ) async throws -> CloudPersonProjectRole {
+        let safePerson = try requirePathID(personId, label: "personId")
+        let safeProject = try requirePathID(projectId, label: "projectId")
+        let cleanRole = role.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanRole.isEmpty else {
+            throw ProjectContextClientError.invalidRequest("Role is required.")
+        }
+        struct Wrapper: Decodable { let role: CloudPersonProjectRole }
+        return try await sendJSON(
+            Wrapper.self,
+            origin: origin,
+            bearerToken: bearerToken,
+            method: "PUT",
+            path: "account/v1/context/people/\(safePerson)/roles/\(safeProject)",
+            body: ["role": cleanRole],
+            projectIdForPurge: nil,
+            session: session,
+            onMembershipRevoked: nil
+        ).role
     }
 
     static func shareGitHubEvidence(
@@ -2153,6 +3088,7 @@ enum ProjectContextEngineClient {
         query: [URLQueryItem] = [],
         body: [String: Any]? = nil,
         projectIdForPurge: String?,
+        timeoutInterval: TimeInterval? = nil,
         session: URLSession,
         onMembershipRevoked: MembershipRevocationHandler?
     ) async throws -> T {
@@ -2162,6 +3098,9 @@ enum ProjectContextEngineClient {
         }
         var request = URLRequest(url: url)
         request.httpMethod = method
+        if let timeoutInterval {
+            request.timeoutInterval = timeoutInterval
+        }
         request.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
         if let body {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")

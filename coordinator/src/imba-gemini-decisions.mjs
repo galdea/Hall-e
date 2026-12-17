@@ -9,11 +9,37 @@ const DEFAULT_GEMINI_DECISIONS_MODEL = "gemini-2.5-flash";
  * - conditional commitments ("si ...", "solo si ...", "filo", etc.)
  * - tasks whose owner is still unconfirmed/unresolved
  */
+function boundSpanExcerpt(text, anchors = [], maxChars = 400) {
+  const clean = String(text ?? "").replace(/\s+/g, " ").trim();
+  if (clean.length <= maxChars) return clean;
+  const lower = clean.toLowerCase();
+  for (const anchor of anchors) {
+    const q = String(anchor ?? "").replace(/\s+/g, " ").trim();
+    if (!q || q.length < 4) continue;
+    const pos = lower.indexOf(q.toLowerCase());
+    if (pos >= 0) {
+      const half = Math.max(0, Math.floor((maxChars - q.length) / 2));
+      let start = Math.max(0, pos - half);
+      let end = start + maxChars;
+      if (end > clean.length) {
+        end = clean.length;
+        start = Math.max(0, end - maxChars);
+      }
+      const prefix = start > 0 ? "…" : "";
+      const suffix = end < clean.length ? "…" : "";
+      const sliceLen = Math.max(1, maxChars - prefix.length - suffix.length);
+      const boundedEnd = Math.min(clean.length, start + sliceLen);
+      return `${prefix}${clean.slice(start, boundedEnd).trim()}${suffix}`.slice(0, maxChars);
+    }
+  }
+  return `${clean.slice(0, Math.max(1, maxChars - 1)).trim()}…`;
+}
+
 export function selectFlaggedDecisionSpans(
   transcriptSegments = [],
   tasks = [],
   decisions = [],
-  { maxSpans = 5, maxWindowMs = 15_000 } = {},
+  { maxSpans = 5, maxWindowMs = 15_000, maxSpanChars = 400, maxTotalChars = 2_000 } = {},
 ) {
   if (!Array.isArray(transcriptSegments) || transcriptSegments.length === 0) {
     return [];
@@ -82,14 +108,25 @@ export function selectFlaggedDecisionSpans(
     }
   }
 
-  // 5. Unconfirmed task owners referencing a transcript segment.
+  const linkedAnchorsBySeg = new Map();
+  const addAnchor = (ref, quote) => {
+    if (!ref || String(ref).startsWith("session:")) return;
+    const key = String(ref);
+    if (!linkedAnchorsBySeg.has(key)) linkedAnchorsBySeg.set(key, []);
+    if (quote) linkedAnchorsBySeg.get(key).push(String(quote));
+  };
   for (const task of tasks) {
+    const ref = task?.evidence?.sourceRef || task?.segmentId;
+    addAnchor(ref, task?.evidence?.quote || task?.sourceQuote || task?.source_quote);
     if (task && (task.ownerConfirmed === false || task.ownerDisplay == null)) {
-      const ref = task.evidence?.sourceRef || task.segmentId;
       if (ref && !String(ref).startsWith("session:")) {
         addReason(String(ref), "unresolved_owner");
       }
     }
+  }
+  for (const dec of decisions) {
+    const ref = dec?.evidence?.sourceRef || dec?.segmentId;
+    addAnchor(ref, dec?.evidence?.quote || dec?.sourceQuote || dec?.source_quote);
   }
 
   // Build bounded spans sorted in transcript order and coalesce nearby flagged segments within maxWindowMs.
@@ -113,6 +150,7 @@ export function selectFlaggedDecisionSpans(
       last.excerpt = `${last.excerpt} ${String(seg.text ?? "").trim()}`.trim();
     } else {
       spans.push({
+        orderIndex: spans.length,
         startMs,
         endMs,
         segmentIds: [segId],
@@ -122,7 +160,33 @@ export function selectFlaggedDecisionSpans(
     }
   }
 
-  return spans.slice(0, maxSpans);
+  const bounded = spans.map(span => {
+    const anchors = span.segmentIds.flatMap(id => linkedAnchorsBySeg.get(id) ?? []);
+    const linked = span.segmentIds.some(id => linkedAnchorsBySeg.has(id));
+    return {
+      ...span,
+      linked,
+      excerpt: boundSpanExcerpt(span.excerpt, anchors, maxSpanChars),
+    };
+  });
+
+  // Prioritize candidate-linked spans first, enforce maxSpans and maxTotalChars, then restore chronological order.
+  const prioritized = [
+    ...bounded.filter(s => s.linked),
+    ...bounded.filter(s => !s.linked),
+  ];
+  const selected = [];
+  let totalChars = 0;
+  for (const span of prioritized) {
+    if (selected.length >= maxSpans) break;
+    const len = span.excerpt.length;
+    if (selected.length > 0 && totalChars + len > maxTotalChars) continue;
+    if (len > maxTotalChars) continue;
+    selected.push(span);
+    totalChars += len;
+  }
+  selected.sort((a, b) => a.orderIndex - b.orderIndex);
+  return selected.map(({ orderIndex: _o, linked: _l, ...rest }) => rest);
 }
 
 /**
@@ -131,29 +195,45 @@ export function selectFlaggedDecisionSpans(
 function parseGeminiJsonPayload(responseJson) {
   const parts = responseJson?.candidates?.[0]?.content?.parts;
   if (!Array.isArray(parts)) return null;
-  const text = parts.map((p) => (typeof p?.text === "string" ? p.text : "")).join("").trim();
+  const text = parts
+    .filter((p) => !p?.thought && typeof p?.text === "string")
+    .map((p) => p.text)
+    .join("")
+    .trim();
   if (!text) return null;
   const cleaned = text.replace(/^```(?:json)?\s*/i, "").replace(/```$/i, "").trim();
-  try {
-    const parsed = JSON.parse(cleaned);
-    if (!parsed || typeof parsed !== "object") return null;
-    return {
-      suggestions: Array.isArray(parsed.suggestions) ? parsed.suggestions.map(String).filter(Boolean) : [],
-      contradictions: Array.isArray(parsed.contradictions) ? parsed.contradictions.map(String).filter(Boolean) : [],
-    };
-  } catch {
-    return null;
+  const candidates = [cleaned];
+  const firstBrace = cleaned.indexOf("{");
+  const lastBrace = cleaned.lastIndexOf("}");
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    const sliced = cleaned.slice(firstBrace, lastBrace + 1);
+    if (sliced !== cleaned) candidates.push(sliced);
   }
+  for (const candidate of candidates) {
+    try {
+      const parsed = JSON.parse(candidate);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+      return {
+        suggestions: Array.isArray(parsed.suggestions) ? parsed.suggestions.map(String).filter(Boolean) : [],
+        contradictions: Array.isArray(parsed.contradictions) ? parsed.contradictions.map(String).filter(Boolean) : [],
+      };
+    } catch {
+      // Try next candidate
+    }
+  }
+  return null;
 }
 
 /**
- * Optional Gemini Decisions adapter (IMBA_GEMINI_DECISIONS_ENABLED === "on").
+ * Optional Gemini Decisions adapter (enabled when `IMBA_GEMINI_DECISIONS_ENABLED === "on"`,
+ * or when `IMBA_GEMINI_DECISIONS_ENABLED !== "off"` and an API key is configured).
  * Evaluates only flagged uncertain spans + authorized audio slice when provided,
+ * or text-only spans when `textOnly: true` and no `audioRef` is passed,
  * and never mutates the raw transcript.
  */
 export function createGeminiDecisionsAdapter(env, { fetchImpl = globalThis.fetch } = {}) {
   return {
-    async evaluate({ sessionId, audioRef, transcriptSegments = [], tasks = [], decisions = [] }) {
+    async evaluate({ sessionId, audioRef, transcriptSegments = [], tasks = [], decisions = [], textOnly = false }) {
       const apiKey = String(env?.IMBA_GEMINI_API_KEY || env?.GEMINI_API_KEY || "").trim();
       const geminiEnabled = env?.IMBA_GEMINI_DECISIONS_ENABLED === "on" || (
         env?.IMBA_GEMINI_DECISIONS_ENABLED !== "off" && Boolean(apiKey)
@@ -161,7 +241,8 @@ export function createGeminiDecisionsAdapter(env, { fetchImpl = globalThis.fetch
       if (!geminiEnabled) {
         return { suggestions: [], contradictions: [], flaggedSpans: [], skippedReason: "flag_disabled" };
       }
-      if (audioRef?.authorized !== true) {
+      const needsAudioAuth = audioRef != null || !textOnly;
+      if (needsAudioAuth && audioRef?.authorized !== true) {
         return { suggestions: [], contradictions: [], flaggedSpans: [], skippedReason: "audio_unauthorized" };
       }
       if (!apiKey) {

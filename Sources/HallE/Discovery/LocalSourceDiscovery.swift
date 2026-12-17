@@ -398,17 +398,36 @@ struct LocalCLIDiscovery {
 
     func discover(specs: [Spec] = Self.defaultSpecs) -> [DiscoveredTool] {
         specs.map { spec in
-            let cliNames = ["git", "gh", "claude", "codex"]
-            let pathEntries = cliNames.contains(spec.toolId) ? searchPath.split(separator: ":").map(String.init)
-                .filter { $0.hasPrefix("/") }.map { ($0 as NSString).appendingPathComponent(spec.toolId) } : []
-            let localBin = ["claude", "codex"].contains(spec.toolId)
-                ? [home.appendingPathComponent(".local/bin/\(spec.toolId)").path] : []
+            let cliName = spec.toolId == "antigravity" ? "agy" : spec.toolId
+            let cliNames = ["git", "gh", "claude", "codex", "antigravity"]
+            let isCLI = cliNames.contains(spec.toolId)
+            let pathEntries = isCLI ? searchPath.split(separator: ":").map(String.init)
+                .filter { $0.hasPrefix("/") }.map { ($0 as NSString).appendingPathComponent(cliName) } : []
+            let nodeManagerBins: [String] = isCLI ? Self.nodeManagerBinDirectories(home: home).map {
+                ($0 as NSString).appendingPathComponent(cliName)
+            } : []
+            let localBin = ["claude", "codex", "antigravity"].contains(spec.toolId)
+                ? [home.appendingPathComponent(".local/bin/\(cliName)").path] : []
             let appName = spec.toolId == "codex" ? "Codex" : (spec.toolId == "antigravity" ? "Antigravity" : nil)
             let userApp = appName.map { [home.appendingPathComponent("Applications/\($0).app/Contents/MacOS/\($0)").path] } ?? []
-            if let path = (spec.candidatePaths + pathEntries + localBin + userApp).first(where: isExecutable) {
+            if let path = (spec.candidatePaths + pathEntries + localBin + nodeManagerBins + userApp).first(where: isExecutable) {
                 return DiscoveredTool(toolId: spec.toolId, displayName: spec.displayName, executablePath: path, state: .detected)
             }
             return DiscoveredTool(toolId: spec.toolId, displayName: spec.displayName, executablePath: nil, state: .offline)
         }
+    }
+
+    private static func nodeManagerBinDirectories(home: URL) -> [String] {
+        var dirs = [
+            home.appendingPathComponent(".volta/bin").path,
+            home.appendingPathComponent(".npm-global/bin").path,
+        ]
+        let nvmDir = home.appendingPathComponent(".nvm/versions/node", isDirectory: true)
+        if let versions = try? FileManager.default.contentsOfDirectory(atPath: nvmDir.path) {
+            for version in versions.sorted().reversed() where !version.hasPrefix(".") {
+                dirs.append(nvmDir.appendingPathComponent("\(version)/bin").path)
+            }
+        }
+        return dirs
     }
 }

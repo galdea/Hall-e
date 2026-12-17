@@ -3,6 +3,7 @@
 // 1-tap confirmation/reassignment, correction learning, shared projects, versioned sync,
 // planner review, explicit publication, scoped adapters, and MCP config preview.
 
+import { createHash, randomUUID } from "node:crypto";
 import {
   analyzeMeetingTranscript,
   authorizeAndApplyContextCorrection,
@@ -13,6 +14,7 @@ import {
   persistMeetingAnalysis,
   recommendPreMeetingProject,
   resolveMeetingFinding,
+  SchemaMigrationError,
 } from "./account-context-engine.mjs";
 import {
   buildAuthorizedProjectBundle,
@@ -42,7 +44,12 @@ import {
   listSourceBindings,
   revokeEvidenceItem,
 } from "./imba-adapters.mjs";
-import { parseExplicitItemIds, resolveAuthorizedProjectCorpus } from "./imba-authz.mjs";
+import {
+  isMeetingVisibleToAuthz,
+  listAuthorizedProjectsForUser,
+  parseExplicitItemIds,
+  resolveAuthorizedProjectCorpus,
+} from "./imba-authz.mjs";
 import {
   createContextItem,
   listContextItems,
@@ -68,6 +75,7 @@ import {
 import {
   approveContextRevision,
   buildPlannerDraft,
+  getContextRevision,
   listContextRevisions,
   rejectContextRevision,
   revokeContextRevision,
@@ -118,6 +126,15 @@ export function imbaRuntimeDefaults(env = {}) {
     liveMailOAuthEnabled: env?.IMBA_LIVE_MAIL_OAUTH_ENABLED === "on",
     whatsappPilot: whatsappPilotStatus(env),
   };
+}
+
+function safeJsonParse(raw, fallback = null) {
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return fallback;
+  }
 }
 
 async function readJsonObject(request) {
@@ -210,9 +227,8 @@ async function runBoundedDecisionsPass(db, env, userId, meetingId, {
   try {
     evalResult = await adapter.evaluate({
       sessionId: meetingId,
-      audioRef: authorizedAudioRef && typeof authorizedAudioRef === "object"
-        ? authorizedAudioRef
-        : { authorized: true },
+      audioRef: null,
+      textOnly: true,
       transcriptSegments,
       tasks: candidateTasks,
       decisions: candidateDecisions,
@@ -230,6 +246,7 @@ async function runBoundedDecisionsPass(db, env, userId, meetingId, {
     ...(evalResult?.skippedReason ? { skippedReason: evalResult.skippedReason } : {}),
     ...(Array.isArray(evalResult?.suggestions) && evalResult.suggestions.length > 0 ? { suggestions: evalResult.suggestions } : {}),
     ...(Array.isArray(evalResult?.contradictions) && evalResult.contradictions.length > 0 ? { contradictions: evalResult.contradictions } : {}),
+    ...(Array.isArray(evalResult?.flaggedSpans) && evalResult.flaggedSpans.length > 0 ? { flaggedSpans: evalResult.flaggedSpans } : {}),
   };
 }
 
@@ -240,7 +257,10 @@ async function pendingPlanner(meetingId, transcriptText, findings) {
   for (const finding of findings) {
     if (!["task", "decision"].includes(finding.kind)) continue;
     const quote = finding.source_quote;
-    const payload = JSON.parse(finding.payload_json || "{}");
+    const parsedPayload = safeJsonParse(finding.payload_json || "{}", {});
+    const payload = parsedPayload && typeof parsedPayload === "object" && !Array.isArray(parsedPayload)
+      ? parsedPayload
+      : {};
     const offset = payload.source_offset;
     const linked = Boolean(finding.quote_verified && quote && Number.isInteger(offset)
       && offset >= 0 && transcriptText.startsWith(quote, offset));
@@ -270,39 +290,114 @@ function summarizePendingFindings(findings = []) {
   }));
 }
 
-// Compact current state per owned project (confirmed decisions, open tasks) for the strict 2-layer mode.
+// Compact current state per authorized project (confirmed decisions, open tasks) for the strict 2-layer mode.
 async function loadActiveProjectStates(db, userId, projects = [], meetingId = null) {
   await ensureContextOntologySchema(db);
   const states = {};
   for (const project of projects) {
-    const { results: decisions } = await db.prepare(
-      "SELECT id, decision FROM project_decisions WHERE user_id=? AND project_id=? AND claim_status='confirmed' AND (? IS NULL OR source_meeting_id IS NULL OR source_meeting_id<>?) ORDER BY decided_at DESC LIMIT 40"
-    ).bind(userId, project.id, meetingId, meetingId).all();
-    const { results: tasks } = await db.prepare(
-      "SELECT id, title, status FROM project_tasks WHERE user_id=? AND project_id=? AND status IN ('open', 'in_progress', 'blocked') ORDER BY updated_at DESC LIMIT 40"
-    ).bind(userId, project.id).all();
-    states[project.id] = { decisions: decisions ?? [], tasks: tasks ?? [] };
+    const authz = await resolveAuthorizedProjectCorpus(db, userId, {
+      ownerUserId: project.ownerUserId || userId,
+      projectId: project.id,
+      capability: "read",
+    });
+    if (!authz.allowed) {
+      states[project.id] = { decisions: [], tasks: [] };
+      continue;
+    }
+    const { results: rawDecisions } = await db.prepare(
+      "SELECT id, decision, decided_at FROM project_decisions WHERE user_id=? AND project_id=? AND claim_status='confirmed' AND (? IS NULL OR source_meeting_id IS NULL OR source_meeting_id<>?) ORDER BY decided_at DESC LIMIT 40"
+    ).bind(authz.ownerUserId, authz.project.id, meetingId, meetingId).all();
+    const { results: rawTasks } = await db.prepare(
+      "SELECT id, title, status, updated_at FROM project_tasks WHERE user_id=? AND project_id=? AND status IN ('open', 'in_progress', 'blocked') ORDER BY updated_at DESC LIMIT 40"
+    ).bind(authz.ownerUserId, authz.project.id).all();
+    const decisions = authz.filterRecords(rawDecisions ?? [], { timestampField: "decided_at" })
+      .map(({ id, decision }) => ({ id, decision }));
+    const tasks = authz.filterRecords(rawTasks ?? [], { timestampField: "updated_at" })
+      .map(({ id, title, status }) => ({ id, title, status }));
+    states[project.id] = { decisions, tasks };
   }
   return states;
 }
 
-async function loadUserCatalog(db, userId) {
+function normalizeStringList(raw, maxItems = 40, maxLen = 160) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const item of raw) {
+    const clean = String(item ?? "").trim().slice(0, maxLen);
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
+async function loadUserCatalog(db, userId, { includeShared = false } = {}) {
+  await ensureContextOntologySchema(db);
   const { results: projRows } = await db.prepare(`
-    SELECT p.id, p.name, c.summary, c.key_entities_json, c.disambiguation_hints, o.name AS org_name
+    SELECT p.id, p.name, c.summary, c.key_entities_json, c.domains_json, c.aliases_json, c.disambiguation_hints, o.name AS org_name
     FROM account_projects p
+    LEFT JOIN account_project_state s ON s.user_id = p.user_id AND s.id = p.id
     LEFT JOIN account_project_cards c ON c.user_id = p.user_id AND c.project_id = p.id
     LEFT JOIN account_organizations o ON o.user_id = p.user_id AND o.id = c.organization_id
-    WHERE p.user_id = ?
+    WHERE p.user_id = ? AND COALESCE(s.deleted, 0) = 0
   `).bind(userId).all();
 
-  const projects = projRows.map(r => ({
-    id: r.id,
-    name: r.name,
-    organizationName: r.org_name || r.name,
-    summary: r.summary || "",
-    keyEntities: JSON.parse(r.key_entities_json || "[]"),
-    disambiguationHints: r.disambiguation_hints || "",
-  }));
+  const seenProjectIds = new Set();
+  const projects = [];
+  for (const r of projRows ?? []) {
+    seenProjectIds.add(r.id);
+    projects.push({
+      id: r.id,
+      ownerUserId: userId,
+      shared: false,
+      name: r.name,
+      organizationName: r.org_name || r.name,
+      summary: r.summary || "",
+      keyEntities: safeJsonParse(r.key_entities_json || "[]", []),
+      domains: safeJsonParse(r.domains_json || "[]", []),
+      aliases: safeJsonParse(r.aliases_json || "[]", []),
+      disambiguationHints: r.disambiguation_hints || "",
+    });
+  }
+
+  const authorizedShared = includeShared
+    ? await listAuthorizedProjectsForUser(db, userId, { includeOwn: false })
+    : [];
+  for (const entry of authorizedShared) {
+    if (seenProjectIds.has(entry.project.id)) continue;
+    seenProjectIds.add(entry.project.id);
+    const allowCard = entry.historicalScope === "full_project"
+      || (entry.historicalScope === "explicit_subset" && entry.explicitItemIds.includes(entry.project.id));
+    let card = null;
+    if (allowCard || entry.historicalScope === "from_join") {
+      card = await db.prepare(`
+        SELECT c.summary, c.key_entities_json, c.domains_json, c.aliases_json, c.disambiguation_hints, c.updated_at, o.name AS org_name
+        FROM account_project_cards c
+        LEFT JOIN account_organizations o ON o.user_id = c.user_id AND o.id = c.organization_id
+        WHERE c.user_id = ? AND c.project_id = ?
+      `).bind(entry.ownerUserId, entry.project.id).first();
+    }
+    const cardVisible = Boolean(card) && (
+      allowCard ||
+      (entry.historicalScope === "from_join" && (!entry.historyCutoffAt || !card.updated_at || card.updated_at >= entry.historyCutoffAt))
+    );
+    projects.push({
+      id: entry.project.id,
+      ownerUserId: entry.ownerUserId,
+      shared: true,
+      name: entry.project.name,
+      organizationName: (cardVisible && card?.org_name) || entry.project.name,
+      summary: cardVisible ? (card.summary || "") : "",
+      keyEntities: cardVisible ? safeJsonParse(card.key_entities_json || "[]", []) : [],
+      domains: cardVisible ? safeJsonParse(card.domains_json || "[]", []) : [],
+      aliases: cardVisible ? safeJsonParse(card.aliases_json || "[]", []) : [],
+      disambiguationHints: cardVisible ? (card.disambiguation_hints || "") : "",
+    });
+  }
 
   const { results: peopleRows } = await db.prepare(
     "SELECT id, name, aliases_json, emails_json FROM account_people WHERE user_id=? AND archived=0"
@@ -312,15 +407,15 @@ async function loadUserCatalog(db, userId) {
   ).bind(userId).all();
 
   const rolesByPerson = new Map();
-  for (const rr of roleRows) {
+  for (const rr of roleRows ?? []) {
     if (!rolesByPerson.has(rr.person_id)) rolesByPerson.set(rr.person_id, []);
     rolesByPerson.get(rr.person_id).push({ projectId: rr.project_id, role: rr.role });
   }
-  const people = peopleRows.map(p => ({
+  const people = (peopleRows ?? []).map(p => ({
     id: p.id,
     name: p.name,
-    aliases: JSON.parse(p.aliases_json || "[]"),
-    emails: JSON.parse(p.emails_json || "[]"),
+    aliases: safeJsonParse(p.aliases_json || "[]", []),
+    emails: safeJsonParse(p.emails_json || "[]", []),
     projectRoles: rolesByPerson.get(p.id) || [],
   }));
 
@@ -328,7 +423,7 @@ async function loadUserCatalog(db, userId) {
     "SELECT * FROM context_correction_rules WHERE user_id=?"
   ).bind(userId).all();
 
-  return { projects, people, correctionRules };
+  return { projects, people, correctionRules: correctionRules ?? [] };
 }
 
 async function handleProjectBundle(db, userId, projectId, url) {
@@ -443,6 +538,169 @@ async function handleProjectSubroutes(request, env, userId, projectId, action, r
   if (action === "bundle" && rest.length === 0) {
     if (request.method !== "GET") return fail("method_not_allowed", 405);
     return handleProjectBundle(db, userId, projectId, url);
+  }
+
+  if (action === "card" && rest.length === 0) {
+    await ensureContextOntologySchema(db);
+    if (request.method === "GET") {
+      const ownerUserId = url.searchParams.get("ownerUserId") || null;
+      const access = await resolveAuthorizedProjectCorpus(db, userId, {
+        ownerUserId,
+        projectId,
+        capability: "read",
+      });
+      if (!access.allowed) return contextAccessFail(access.reason, access.status ?? accessErrorStatus(access.reason), projectId);
+      const row = await db.prepare(
+        "SELECT * FROM account_project_cards WHERE user_id=? AND project_id=?"
+      ).bind(access.ownerUserId, access.project.id).first();
+      const restricted = access.historicalScope !== "full_project";
+      const visible = Boolean(row) && (
+        !restricted ||
+        (access.historicalScope === "explicit_subset" && access.explicitItemIdSet.has(access.project.id)) ||
+        (access.historicalScope === "from_join" && access.canAccessItem({ id: access.project.id, updatedAt: row.updated_at }))
+      );
+      if (!row || !visible) {
+        return accountJSON({
+          ok: true,
+          projectId: access.project.id,
+          ownerUserId: access.ownerUserId,
+          restricted: Boolean(row && !visible),
+          card: null,
+        }, 200);
+      }
+      return accountJSON({
+        ok: true,
+        projectId: access.project.id,
+        ownerUserId: access.ownerUserId,
+        card: {
+          projectId: row.project_id,
+          organizationId: row.organization_id ?? null,
+          summary: row.summary ?? "",
+          activeGoals: safeJsonParse(row.active_goals_json || "[]", []),
+          keyEntities: safeJsonParse(row.key_entities_json || "[]", []),
+          domains: safeJsonParse(row.domains_json || "[]", []),
+          aliases: safeJsonParse(row.aliases_json || "[]", []),
+          disambiguationHints: row.disambiguation_hints ?? "",
+          antiSignals: safeJsonParse(row.anti_signals_json || "[]", []),
+          revision: Number(row.revision ?? 1),
+          updatedAt: row.updated_at,
+        },
+      }, 200);
+    }
+
+    if (request.method === "PUT" || request.method === "PATCH") {
+      const parsed = await readJsonObject(request);
+      if (!parsed.ok) return parsed.response;
+      const body = parsed.body;
+      const ownerUserId = typeof body.ownerUserId === "string" && body.ownerUserId ? body.ownerUserId : null;
+      const access = await resolveAuthorizedProjectCorpus(db, userId, {
+        ownerUserId,
+        projectId,
+        capability: "write",
+      });
+      if (!access.allowed) return contextAccessFail(access.reason, access.status ?? accessErrorStatus(access.reason), projectId);
+      if (access.historicalScope !== "full_project") {
+        return contextAccessFail("historical_scope_restricted", 403, projectId);
+      }
+
+      const resolvedOwner = access.ownerUserId;
+      const resolvedProjectId = access.project.id;
+      const existing = await db.prepare(
+        "SELECT * FROM account_project_cards WHERE user_id=? AND project_id=?"
+      ).bind(resolvedOwner, resolvedProjectId).first();
+
+      let nextOrgId = existing?.organization_id ?? null;
+      if (body.organizationId !== undefined) {
+        if (body.organizationId === null || body.organizationId === "") {
+          nextOrgId = null;
+        } else {
+          const cleanOrgId = String(body.organizationId).trim();
+          const orgRow = await db.prepare(
+            "SELECT id FROM account_organizations WHERE user_id=? AND id=?"
+          ).bind(resolvedOwner, cleanOrgId).first();
+          if (!orgRow) return fail("organization_not_found", 404);
+          nextOrgId = cleanOrgId;
+        }
+      }
+
+      const nextSummary = body.summary !== undefined
+        ? String(body.summary ?? "").trim().slice(0, 4000)
+        : String(existing?.summary ?? "");
+      const nextGoals = body.activeGoals !== undefined
+        ? normalizeStringList(body.activeGoals, 25, 300)
+        : safeJsonParse(existing?.active_goals_json || "[]", []);
+      const nextEntities = body.keyEntities !== undefined
+        ? normalizeStringList(body.keyEntities, 50, 160)
+        : safeJsonParse(existing?.key_entities_json || "[]", []);
+      const nextDomains = body.domains !== undefined
+        ? normalizeStringList(body.domains, 30, 160).map(d => d.toLowerCase())
+        : safeJsonParse(existing?.domains_json || "[]", []);
+      const nextAliases = body.aliases !== undefined
+        ? normalizeStringList(body.aliases, 40, 120)
+        : safeJsonParse(existing?.aliases_json || "[]", []);
+      const nextHints = body.disambiguationHints !== undefined
+        ? String(body.disambiguationHints ?? "").trim().slice(0, 1500)
+        : String(existing?.disambiguation_hints ?? "");
+      const nextAntiSignals = body.antiSignals !== undefined
+        ? normalizeStringList(body.antiSignals, 30, 200)
+        : safeJsonParse(existing?.anti_signals_json || "[]", []);
+
+      const now = new Date().toISOString();
+      await db.prepare(`
+        INSERT INTO account_project_cards (
+          user_id, project_id, organization_id, summary, active_goals_json,
+          key_entities_json, domains_json, aliases_json, disambiguation_hints,
+          anti_signals_json, revision, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+        ON CONFLICT(user_id, project_id) DO UPDATE SET
+          organization_id = excluded.organization_id,
+          summary = excluded.summary,
+          active_goals_json = excluded.active_goals_json,
+          key_entities_json = excluded.key_entities_json,
+          domains_json = excluded.domains_json,
+          aliases_json = excluded.aliases_json,
+          disambiguation_hints = excluded.disambiguation_hints,
+          anti_signals_json = excluded.anti_signals_json,
+          revision = account_project_cards.revision + 1,
+          updated_at = excluded.updated_at
+      `).bind(
+        resolvedOwner,
+        resolvedProjectId,
+        nextOrgId,
+        nextSummary,
+        JSON.stringify(nextGoals),
+        JSON.stringify(nextEntities),
+        JSON.stringify(nextDomains),
+        JSON.stringify(nextAliases),
+        nextHints,
+        JSON.stringify(nextAntiSignals),
+        now,
+      ).run();
+
+      const saved = await db.prepare(
+        "SELECT * FROM account_project_cards WHERE user_id=? AND project_id=?"
+      ).bind(resolvedOwner, resolvedProjectId).first();
+
+      return accountJSON({
+        ok: true,
+        projectId: resolvedProjectId,
+        ownerUserId: resolvedOwner,
+        card: {
+          projectId: saved.project_id,
+          organizationId: saved.organization_id ?? null,
+          summary: saved.summary ?? "",
+          activeGoals: safeJsonParse(saved.active_goals_json || "[]", []),
+          keyEntities: safeJsonParse(saved.key_entities_json || "[]", []),
+          domains: safeJsonParse(saved.domains_json || "[]", []),
+          aliases: safeJsonParse(saved.aliases_json || "[]", []),
+          disambiguationHints: saved.disambiguation_hints ?? "",
+          antiSignals: safeJsonParse(saved.anti_signals_json || "[]", []),
+          revision: Number(saved.revision ?? 1),
+          updatedAt: saved.updated_at,
+        },
+      }, 200);
+    }
+    return fail("method_not_allowed", 405);
   }
 
   if (action === "invitations" && (rest.length > 0 || request.method === "GET")) {
@@ -767,6 +1025,7 @@ async function handleProjectSubroutes(request, env, userId, projectId, action, r
           sourceRef: body.sourceRef,
           repoFullName: body.repoFullName,
           excerptQuote: body.excerptQuote,
+          untrustedEvidence: body.untrustedEvidence,
           visibility: body.visibility,
           expectedRevision: body.expectedRevision,
         });
@@ -1152,26 +1411,11 @@ async function handlePlannerRoutes(request, env, userId, target, action, rest) {
         return accountJSON(res, 200);
       }
       if (request.method !== "GET") return fail("method_not_allowed", 405);
-      const row = await db.prepare(
-        "SELECT id, project_id, session_id, transcript_rev, stage, model_version, prompt_version, review_state, summary_md, planner_json, decisions_audit_json, revision, created_at, updated_at FROM imba_context_revisions WHERE user_id=? AND id=?"
-      ).bind(userId, action).first();
-      if (!row) return fail("revision_not_found", 404);
-      return accountJSON({
-        id: row.id,
-        projectId: row.project_id,
-        sessionId: row.session_id,
-        transcriptRev: row.transcript_rev,
-        stage: row.stage,
-        modelVersion: row.model_version,
-        promptVersion: row.prompt_version,
-        reviewState: row.review_state,
-        summaryMd: row.summary_md,
-        planner: JSON.parse(row.planner_json || "{}"),
-        decisionsAudit: JSON.parse(row.decisions_audit_json || "{}"),
-        revision: row.revision,
-        createdAt: row.created_at,
-        updatedAt: row.updated_at,
-      }, 200);
+      const url = new URL(request.url);
+      const ownerUserId = url.searchParams.get("ownerUserId") || null;
+      const got = await getContextRevision(db, userId, action, { ownerUserId });
+      if (!got.ok) return contextAccessFail(got.error, got.status ?? 404, "");
+      return accountJSON(got.revision, 200);
     }
 
     if (action && rest.length === 1 && rest[0] === "reject") {
@@ -1179,7 +1423,8 @@ async function handlePlannerRoutes(request, env, userId, target, action, rest) {
       const parsed = await readJsonObject(request);
       if (!parsed.ok) return parsed.response;
       const expectedRevision = Number.isSafeInteger(parsed.body.expectedRevision) ? parsed.body.expectedRevision : null;
-      const outcome = await rejectContextRevision(db, userId, action, { expectedRevision });
+      const ownerUserId = typeof parsed.body.ownerUserId === "string" && parsed.body.ownerUserId ? parsed.body.ownerUserId : null;
+      const outcome = await rejectContextRevision(db, userId, action, { ownerUserId, expectedRevision });
       if (!outcome.ok) return fail(outcome.error, outcome.status ?? 404);
       return accountJSON(outcome, 200);
     }
@@ -1199,15 +1444,18 @@ async function handlePlannerRoutes(request, env, userId, target, action, rest) {
       const parsed = await readJsonObject(request);
       if (!parsed.ok) return parsed.response;
       const expectedRevision = Number.isSafeInteger(parsed.body.expectedRevision) ? parsed.body.expectedRevision : null;
+      const ownerUserId = typeof parsed.body.ownerUserId === "string" && parsed.body.ownerUserId ? parsed.body.ownerUserId : null;
       const outcome = await approveContextRevision(db, userId, action, {
+        ownerUserId,
         approvedSummaryMd: parsed.body.approvedSummaryMd ?? null,
         expectedRevision,
       });
       if (!outcome.ok) return fail(outcome.error, outcome.status ?? (outcome.error === "revision_not_found" ? 404 : 400));
 
+      const revOwner = outcome.ownerUserId || userId;
       const revRow = await db.prepare(
         "SELECT project_id, session_id, summary_md FROM imba_context_revisions WHERE user_id=? AND id=?"
-      ).bind(userId, action).first();
+      ).bind(revOwner, action).first();
       let autoPublication = null;
       if (revRow?.project_id) {
         const normalizedSessionId = normalizeMeetingId(revRow.session_id);
@@ -1215,15 +1463,15 @@ async function handlePlannerRoutes(request, env, userId, target, action, rest) {
         if (!transcriptText && normalizedSessionId) {
           const rec = await db.prepare(
             "SELECT transcript FROM account_recordings WHERE user_id=? AND LOWER(meeting_id)=? AND transcript IS NOT NULL LIMIT 1"
-          ).bind(userId, normalizedSessionId).first();
+          ).bind(revOwner, normalizedSessionId).first();
           const imp = rec ? null : await db.prepare(
             "SELECT transcript FROM account_transcript_imports WHERE user_id=? AND LOWER(meeting_id)=? AND transcript IS NOT NULL LIMIT 1"
-          ).bind(userId, normalizedSessionId).first();
+          ).bind(revOwner, normalizedSessionId).first();
           transcriptText = String(rec?.transcript ?? imp?.transcript ?? "").trim();
         }
         if (transcriptText && legacyAutoPublish(env)) {
           autoPublication = await autoPublishProjectMeetingIfEnabled(db, userId, {
-            ownerUserId: typeof parsed.body.ownerUserId === "string" && parsed.body.ownerUserId ? parsed.body.ownerUserId : null,
+            ownerUserId: revOwner,
             projectId: revRow.project_id,
             meetingId: normalizedSessionId,
             revisionId: action,
@@ -1474,6 +1722,372 @@ async function handleWhatsAppRoutes(request, env, userId, target, action, rest) 
   return fail("not_found", 404);
 }
 
+async function handleOrganizationRoutes(request, db, userId, target, action, rest) {
+  if (action !== undefined || rest.length > 0) return fail("not_found", 404);
+  const normalizeOrgKind = raw => {
+    if (raw === "company" || raw === "client" || raw === "personal") return raw;
+    if (raw === "internal") return "company";
+    return "company";
+  };
+  const serializeOrg = row => ({
+    id: row.id,
+    name: row.name,
+    kind: row.kind ?? "client",
+    notes: row.notes ?? "",
+    archived: Boolean(row.archived),
+    revision: Number(row.revision ?? 1),
+    updatedAt: row.updated_at,
+  });
+
+  if (target === undefined) {
+    if (request.method === "GET") {
+      const { results } = await db.prepare(
+        "SELECT * FROM account_organizations WHERE user_id=? AND archived=0 ORDER BY LOWER(name) ASC, id ASC"
+      ).bind(userId).all();
+      return accountJSON({ ok: true, organizations: (results ?? []).map(serializeOrg) }, 200);
+    }
+    if (request.method === "POST") {
+      const parsed = await readJsonObject(request);
+      if (!parsed.ok) return parsed.response;
+      const body = parsed.body;
+      const name = String(body.name ?? "").trim().slice(0, 160);
+      if (!name) return fail("organization_name_required", 400);
+      const id = String(body.id ?? randomUUID()).trim().slice(0, 80);
+      const kind = normalizeOrgKind(body.kind);
+      const notes = String(body.notes ?? "").trim().slice(0, 2000);
+      const archived = body.archived ? 1 : 0;
+      const now = new Date().toISOString();
+      await db.prepare(`
+        INSERT INTO account_organizations (user_id, id, name, kind, notes, archived, revision, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, 1, ?)
+        ON CONFLICT(user_id, id) DO UPDATE SET
+          name = excluded.name,
+          kind = excluded.kind,
+          notes = excluded.notes,
+          archived = excluded.archived,
+          revision = account_organizations.revision + 1,
+          updated_at = excluded.updated_at
+      `).bind(userId, id, name, kind, notes, archived, now).run();
+      const saved = await db.prepare("SELECT * FROM account_organizations WHERE user_id=? AND id=?").bind(userId, id).first();
+      return accountJSON({ ok: true, organization: serializeOrg(saved) }, 201);
+    }
+    return fail("method_not_allowed", 405);
+  }
+
+  const orgId = String(target).trim();
+  const existing = await db.prepare("SELECT * FROM account_organizations WHERE user_id=? AND id=?").bind(userId, orgId).first();
+  if (!existing) return fail("organization_not_found", 404);
+
+  if (request.method === "GET") {
+    return accountJSON({ ok: true, organization: serializeOrg(existing) }, 200);
+  }
+  if (request.method === "PUT" || request.method === "PATCH") {
+    const parsed = await readJsonObject(request);
+    if (!parsed.ok) return parsed.response;
+    const body = parsed.body;
+    const name = body.name !== undefined ? String(body.name ?? "").trim().slice(0, 160) : existing.name;
+    if (!name) return fail("organization_name_required", 400);
+    const kind = body.kind !== undefined ? normalizeOrgKind(body.kind) : existing.kind;
+    const notes = body.notes !== undefined ? String(body.notes ?? "").trim().slice(0, 2000) : existing.notes;
+    const archived = body.archived !== undefined ? (body.archived ? 1 : 0) : existing.archived;
+    const now = new Date().toISOString();
+    await db.prepare(
+      "UPDATE account_organizations SET name=?, kind=?, notes=?, archived=?, revision=revision+1, updated_at=? WHERE user_id=? AND id=?"
+    ).bind(name, kind, notes, archived, now, userId, orgId).run();
+    const updated = await db.prepare("SELECT * FROM account_organizations WHERE user_id=? AND id=?").bind(userId, orgId).first();
+    return accountJSON({ ok: true, organization: serializeOrg(updated) }, 200);
+  }
+  if (request.method === "DELETE") {
+    await db.batch([
+      db.prepare("UPDATE account_project_cards SET organization_id=NULL WHERE user_id=? AND organization_id=?").bind(userId, orgId),
+      db.prepare("DELETE FROM account_organizations WHERE user_id=? AND id=?").bind(userId, orgId),
+    ]);
+    return accountJSON({ ok: true, deleted: true, id: orgId }, 200);
+  }
+  return fail("method_not_allowed", 405);
+}
+
+async function handlePeopleRoutes(request, db, userId, target, action, rest, url) {
+  const serializePerson = (row, roles = []) => ({
+    id: row.id,
+    name: row.name,
+    aliases: safeJsonParse(row.aliases_json || "[]", []),
+    emails: safeJsonParse(row.emails_json || "[]", []),
+    archived: Boolean(row.archived),
+    notes: row.notes ?? "",
+    revision: Number(row.revision ?? 1),
+    projectRoles: roles.map(r => ({ projectId: r.project_id, role: r.role, updatedAt: r.updated_at })),
+    updatedAt: row.updated_at,
+  });
+
+  const loadRolesMap = async () => {
+    const { results: roles } = await db.prepare(
+      "SELECT person_id, project_id, role, updated_at FROM account_person_project_roles WHERE user_id=?"
+    ).bind(userId).all();
+    const map = new Map();
+    for (const r of roles ?? []) {
+      if (!map.has(r.person_id)) map.set(r.person_id, []);
+      map.get(r.person_id).push(r);
+    }
+    return map;
+  };
+
+  if (target === "sync" && action === undefined && rest.length === 0) {
+    if (request.method !== "POST") return fail("method_not_allowed", 405);
+    const parsed = await readJsonObject(request);
+    if (!parsed.ok) return parsed.response;
+    const entries = Array.isArray(parsed.body.people) ? parsed.body.people : null;
+    if (!entries) return fail("people_array_required", 400);
+    const replaceMissing = parsed.body.replaceMissing === true;
+    if (replaceMissing && entries.length === 0) {
+      return fail("empty_people_sync_replace_forbidden", 400);
+    }
+    const now = new Date().toISOString();
+    const stmts = [];
+    const syncedIds = [];
+
+    for (const item of entries.slice(0, 250)) {
+      if (!item || typeof item !== "object") continue;
+      const name = String(item.name ?? "").trim().slice(0, 160);
+      if (!name) continue;
+      const id = String(item.id ?? randomUUID()).trim().slice(0, 80);
+      syncedIds.push(id);
+      const aliases = normalizeStringList(item.aliases, 40, 120);
+      const emails = normalizeStringList(item.emails, 20, 160).map(e => e.toLowerCase());
+      const archived = item.archived ? 1 : 0;
+      const notes = String(item.notes ?? "").trim().slice(0, 2000);
+      stmts.push(
+        db.prepare(`
+          INSERT INTO account_people (user_id, id, name, aliases_json, emails_json, notes, archived, revision, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
+          ON CONFLICT(user_id, id) DO UPDATE SET
+            name = excluded.name,
+            aliases_json = excluded.aliases_json,
+            emails_json = excluded.emails_json,
+            notes = excluded.notes,
+            archived = excluded.archived,
+            revision = account_people.revision + 1,
+            updated_at = excluded.updated_at
+        `).bind(userId, id, name, JSON.stringify(aliases), JSON.stringify(emails), notes, archived, now)
+      );
+      if (Array.isArray(item.projectRoles)) {
+        stmts.push(
+          db.prepare("DELETE FROM account_person_project_roles WHERE user_id=? AND person_id=?").bind(userId, id)
+        );
+        for (const rr of item.projectRoles.slice(0, 50)) {
+          const pid = String(rr?.projectId ?? "").trim();
+          const role = String(rr?.role ?? "").trim().slice(0, 120);
+          if (!pid || !role) continue;
+          stmts.push(
+            db.prepare(`
+              INSERT INTO account_person_project_roles (user_id, person_id, project_id, role, updated_at)
+              SELECT ?, ?, p.id, ?, ? FROM account_projects p WHERE p.user_id=? AND p.id=?
+              ON CONFLICT(user_id, person_id, project_id) DO UPDATE SET
+                role = excluded.role, updated_at = excluded.updated_at
+            `).bind(userId, id, role, now, userId, pid)
+          );
+        }
+      }
+    }
+    if (replaceMissing) {
+      const syncedIdSet = new Set(syncedIds);
+      const { results: activePeopleRows = [] } = await db.prepare(
+        "SELECT id FROM account_people WHERE user_id=? AND archived=0"
+      ).bind(userId).all();
+      const toArchive = activePeopleRows
+        .map(r => r.id)
+        .filter(id => !syncedIdSet.has(id));
+      for (let i = 0; i < toArchive.length; i += 90) {
+        const chunk = toArchive.slice(i, i + 90);
+        const placeholders = chunk.map(() => "?").join(", ");
+        stmts.push(
+          db.prepare(
+            `UPDATE account_people SET archived=1, updated_at=? WHERE user_id=? AND id IN (${placeholders})`
+          ).bind(now, userId, ...chunk)
+        );
+      }
+    }
+    if (stmts.length > 0) await db.batch(stmts);
+    const { results: rows } = await db.prepare(
+      "SELECT * FROM account_people WHERE user_id=? AND archived=0 ORDER BY LOWER(name) ASC, id ASC"
+    ).bind(userId).all();
+    const rolesMap = await loadRolesMap();
+    return accountJSON({
+      ok: true,
+      syncedCount: syncedIds.length,
+      people: (rows ?? []).map(p => serializePerson(p, rolesMap.get(p.id) || [])),
+    }, 200);
+  }
+
+  if (target === undefined) {
+    if (request.method === "GET") {
+      const includeArchived = url.searchParams.get("includeArchived") === "true";
+      const { results: rows } = await db.prepare(
+        `SELECT * FROM account_people WHERE user_id=? ${includeArchived ? "" : "AND archived=0"} ORDER BY LOWER(name) ASC, id ASC`
+      ).bind(userId).all();
+      const rolesMap = await loadRolesMap();
+      return accountJSON({
+        ok: true,
+        people: (rows ?? []).map(p => serializePerson(p, rolesMap.get(p.id) || [])),
+      }, 200);
+    }
+    if (request.method === "POST") {
+      const parsed = await readJsonObject(request);
+      if (!parsed.ok) return parsed.response;
+      const body = parsed.body;
+      const name = String(body.name ?? "").trim().slice(0, 160);
+      if (!name) return fail("person_name_required", 400);
+      const id = String(body.id ?? randomUUID()).trim().slice(0, 80);
+      const aliases = normalizeStringList(body.aliases, 40, 120);
+      const emails = normalizeStringList(body.emails, 20, 160).map(e => e.toLowerCase());
+      const archived = body.archived ? 1 : 0;
+      const notes = String(body.notes ?? "").trim().slice(0, 2000);
+      const now = new Date().toISOString();
+      const stmts = [
+        db.prepare(`
+          INSERT INTO account_people (user_id, id, name, aliases_json, emails_json, notes, archived, revision, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
+          ON CONFLICT(user_id, id) DO UPDATE SET
+            name = excluded.name,
+            aliases_json = excluded.aliases_json,
+            emails_json = excluded.emails_json,
+            notes = excluded.notes,
+            archived = excluded.archived,
+            revision = account_people.revision + 1,
+            updated_at = excluded.updated_at
+        `).bind(userId, id, name, JSON.stringify(aliases), JSON.stringify(emails), notes, archived, now),
+      ];
+      if (Array.isArray(body.projectRoles)) {
+        stmts.push(
+          db.prepare("DELETE FROM account_person_project_roles WHERE user_id=? AND person_id=?").bind(userId, id)
+        );
+        for (const rr of body.projectRoles.slice(0, 50)) {
+          const pid = String(rr?.projectId ?? "").trim();
+          const role = String(rr?.role ?? "").trim().slice(0, 120);
+          if (!pid || !role) continue;
+          stmts.push(
+            db.prepare(`
+              INSERT INTO account_person_project_roles (user_id, person_id, project_id, role, updated_at)
+              SELECT ?, ?, p.id, ?, ? FROM account_projects p WHERE p.user_id=? AND p.id=?
+              ON CONFLICT(user_id, person_id, project_id) DO UPDATE SET
+                role = excluded.role, updated_at = excluded.updated_at
+            `).bind(userId, id, role, now, userId, pid)
+          );
+        }
+      }
+      await db.batch(stmts);
+      const saved = await db.prepare("SELECT * FROM account_people WHERE user_id=? AND id=?").bind(userId, id).first();
+      const { results: roles } = await db.prepare(
+        "SELECT person_id, project_id, role, updated_at FROM account_person_project_roles WHERE user_id=? AND person_id=?"
+      ).bind(userId, id).all();
+      return accountJSON({ ok: true, person: serializePerson(saved, roles ?? []) }, 201);
+    }
+    return fail("method_not_allowed", 405);
+  }
+
+  const personId = String(target).trim();
+  const existing = await db.prepare("SELECT * FROM account_people WHERE user_id=? AND id=?").bind(userId, personId).first();
+  if (!existing) return fail("person_not_found", 404);
+
+  if (action === "roles" && rest.length === 1) {
+    const projectId = String(rest[0] ?? "").trim();
+    if (!projectId) return fail("project_id_required", 400);
+    if (request.method === "PUT" || request.method === "POST") {
+      const proj = await db.prepare("SELECT id FROM account_projects WHERE user_id=? AND id=?").bind(userId, projectId).first();
+      if (!proj) return fail("project_not_found", 404);
+      const parsed = await readJsonObject(request);
+      if (!parsed.ok) return parsed.response;
+      const role = String(parsed.body.role ?? "").trim().slice(0, 120);
+      if (!role) return fail("role_required", 400);
+      const now = new Date().toISOString();
+      await db.prepare(`
+        INSERT INTO account_person_project_roles (user_id, person_id, project_id, role, updated_at)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(user_id, person_id, project_id) DO UPDATE SET
+          role = excluded.role, updated_at = excluded.updated_at
+      `).bind(userId, personId, projectId, role, now).run();
+      return accountJSON({ ok: true, role: { personId, projectId, role, updatedAt: now } }, 200);
+    }
+    if (request.method === "DELETE") {
+      await db.prepare(
+        "DELETE FROM account_person_project_roles WHERE user_id=? AND person_id=? AND project_id=?"
+      ).bind(userId, personId, projectId).run();
+      return accountJSON({ ok: true, deleted: true, personId, projectId }, 200);
+    }
+    return fail("method_not_allowed", 405);
+  }
+
+  if (action !== undefined || rest.length > 0) return fail("not_found", 404);
+
+  if (request.method === "GET") {
+    const { results: roles } = await db.prepare(
+      "SELECT person_id, project_id, role, updated_at FROM account_person_project_roles WHERE user_id=? AND person_id=?"
+    ).bind(userId, personId).all();
+    return accountJSON({ ok: true, person: serializePerson(existing, roles ?? []) }, 200);
+  }
+  if (request.method === "PUT" || request.method === "PATCH") {
+    const parsed = await readJsonObject(request);
+    if (!parsed.ok) return parsed.response;
+    const body = parsed.body;
+    const name = body.name !== undefined ? String(body.name ?? "").trim().slice(0, 160) : existing.name;
+    if (!name) return fail("person_name_required", 400);
+    const aliases = body.aliases !== undefined
+      ? normalizeStringList(body.aliases, 40, 120)
+      : safeJsonParse(existing.aliases_json || "[]", []);
+    const emails = body.emails !== undefined
+      ? normalizeStringList(body.emails, 20, 160).map(e => e.toLowerCase())
+      : safeJsonParse(existing.emails_json || "[]", []);
+    const archived = body.archived !== undefined ? (body.archived ? 1 : 0) : existing.archived;
+    const notes = body.notes !== undefined ? String(body.notes ?? "").trim().slice(0, 2000) : existing.notes;
+    const now = new Date().toISOString();
+    const stmts = [
+      db.prepare(
+        "UPDATE account_people SET name=?, aliases_json=?, emails_json=?, archived=?, notes=?, revision=revision+1, updated_at=? WHERE user_id=? AND id=?"
+      ).bind(name, JSON.stringify(aliases), JSON.stringify(emails), archived, notes, now, userId, personId),
+    ];
+    if (Array.isArray(body.projectRoles)) {
+      stmts.push(
+        db.prepare("DELETE FROM account_person_project_roles WHERE user_id=? AND person_id=?").bind(userId, personId)
+      );
+      for (const rr of body.projectRoles.slice(0, 50)) {
+        const pid = String(rr?.projectId ?? "").trim();
+        const role = String(rr?.role ?? "").trim().slice(0, 120);
+        if (!pid || !role) continue;
+        stmts.push(
+          db.prepare(`
+            INSERT INTO account_person_project_roles (user_id, person_id, project_id, role, updated_at)
+            SELECT ?, ?, p.id, ?, ? FROM account_projects p WHERE p.user_id=? AND p.id=?
+            ON CONFLICT(user_id, person_id, project_id) DO UPDATE SET
+              role = excluded.role, updated_at = excluded.updated_at
+          `).bind(userId, personId, role, now, userId, pid)
+        );
+      }
+    }
+    await db.batch(stmts);
+    const updated = await db.prepare("SELECT * FROM account_people WHERE user_id=? AND id=?").bind(userId, personId).first();
+    const { results: roles } = await db.prepare(
+      "SELECT person_id, project_id, role, updated_at FROM account_person_project_roles WHERE user_id=? AND person_id=?"
+    ).bind(userId, personId).all();
+    return accountJSON({ ok: true, person: serializePerson(updated, roles ?? []) }, 200);
+  }
+  if (request.method === "DELETE") {
+    const hard = url.searchParams.get("hard") === "true";
+    const now = new Date().toISOString();
+    if (hard) {
+      await db.batch([
+        db.prepare("UPDATE meeting_speaker_bindings SET person_id=NULL WHERE user_id=? AND person_id=?").bind(userId, personId),
+        db.prepare("UPDATE project_tasks SET owner_person_id=NULL WHERE user_id=? AND owner_person_id=?").bind(userId, personId),
+        db.prepare("DELETE FROM account_person_project_roles WHERE user_id=? AND person_id=?").bind(userId, personId),
+        db.prepare("DELETE FROM account_people WHERE user_id=? AND id=?").bind(userId, personId),
+      ]);
+      return accountJSON({ ok: true, deleted: true, id: personId }, 200);
+    }
+    await db.prepare("UPDATE account_people SET archived=1, updated_at=? WHERE user_id=? AND id=?").bind(now, userId, personId).run();
+    return accountJSON({ ok: true, archived: true, id: personId }, 200);
+  }
+  return fail("method_not_allowed", 405);
+}
+
 export async function contextRoutes(request, env, userId, segments) {
   const [sub, target, action, ...rest] = segments;
   const db = env.ACCOUNT_DB;
@@ -1485,13 +2099,23 @@ export async function contextRoutes(request, env, userId, segments) {
     return accountJSON(imbaRuntimeDefaults(env), 200);
   }
 
+  // /account/v1/context/organizations...
+  if (sub === "organizations") {
+    return handleOrganizationRoutes(request, db, userId, target, action, rest);
+  }
+
+  // /account/v1/context/people...
+  if (sub === "people") {
+    return handlePeopleRoutes(request, db, userId, target, action, rest, url);
+  }
+
   // POST /account/v1/context/recommend-pre-meeting
   if (sub === "recommend-pre-meeting" && target === undefined) {
     if (request.method !== "POST") return fail("method_not_allowed", 405);
     const parsed = await readJsonObject(request);
     if (!parsed.ok) return parsed.response;
     const body = parsed.body;
-    const { projects, people } = await loadUserCatalog(db, userId);
+    const { projects, people } = await loadUserCatalog(db, userId, { includeShared: true });
     const recommendation = recommendPreMeetingProject({
       title: body.title ?? "",
       description: body.description ?? "",
@@ -1534,16 +2158,54 @@ export async function contextRoutes(request, env, userId, segments) {
     if (!meetingId) return fail("meeting_id_required", 400);
     if (action === undefined && rest.length === 0) {
       if (request.method !== "GET") return fail("method_not_allowed", 405);
-      const { results: segmentsRows } = await db.prepare(
-        "SELECT * FROM meeting_topic_segments WHERE user_id=? AND meeting_id=? ORDER BY ordinal ASC"
-      ).bind(userId, meetingId).all();
-      const { results: speakers } = await db.prepare(
-        "SELECT speaker_label, person_id, display_name, confidence, source FROM meeting_speaker_bindings WHERE user_id=? AND meeting_id=?"
-      ).bind(userId, meetingId).all();
+      const ownerUserId = url.searchParams.get("ownerUserId") || null;
+      const projectId = url.searchParams.get("projectId") || null;
+      let resolvedOwner = userId;
+      let authz = null;
+      if (projectId || (ownerUserId && ownerUserId !== userId)) {
+        if (!projectId) return fail("project_required", 400);
+        authz = await resolveAuthorizedProjectCorpus(db, userId, {
+          ownerUserId,
+          projectId,
+          capability: "read",
+        });
+        if (!authz.allowed) return contextAccessFail(authz.reason, authz.status ?? accessErrorStatus(authz.reason), projectId);
+        resolvedOwner = authz.ownerUserId;
+      }
+      const meetingRow = await db.prepare(
+        "SELECT id, deleted FROM account_meetings WHERE user_id=? AND LOWER(id)=LOWER(?)"
+      ).bind(resolvedOwner, meetingId).first();
+      if (meetingRow && Number(meetingRow.deleted) === 1) {
+        return fail("meeting_not_found", 404);
+      }
+      let isMeetingEntitled = !authz;
+      if (authz) {
+        const visibility = await isMeetingVisibleToAuthz(db, authz, meetingId);
+        if (!visibility.visible) {
+          return visibility.deleted
+            ? fail("meeting_not_found", 404)
+            : contextAccessFail(visibility.reason || "meeting_not_shared", 403, projectId);
+        }
+        isMeetingEntitled = true;
+      }
+      const segQuery = authz
+        ? "SELECT * FROM meeting_topic_segments WHERE user_id=? AND meeting_id=? AND project_id=? ORDER BY ordinal ASC"
+        : "SELECT * FROM meeting_topic_segments WHERE user_id=? AND meeting_id=? ORDER BY ordinal ASC";
+      const segParams = authz ? [resolvedOwner, meetingId, authz.project.id] : [resolvedOwner, meetingId];
+      const { results: rawSegmentsRows } = await db.prepare(segQuery).bind(...segParams).all();
+      const segmentsRows = authz
+        ? authz.filterRecords(rawSegmentsRows ?? [], { timestampField: "updated_at" })
+        : (rawSegmentsRows ?? []);
+      const showSpeakers = !authz || (authz.historicalScope === "full_project" && isMeetingEntitled && segmentsRows.length > 0);
+      const { results: speakers } = showSpeakers
+        ? await db.prepare(
+          "SELECT speaker_label, person_id, display_name, confidence, source FROM meeting_speaker_bindings WHERE user_id=? AND meeting_id=?"
+        ).bind(resolvedOwner, meetingId).all()
+        : { results: [] };
       return accountJSON({
         meetingId,
         segments: segmentsRows,
-        speakers,
+        speakers: speakers ?? [],
         needsUserConfirmation: segmentsRows.some(s => s.routing_status === "needs_review"),
       }, 200);
     }
@@ -1551,7 +2213,10 @@ export async function contextRoutes(request, env, userId, segments) {
     if (action === "findings" && rest.length === 0) {
       if (request.method !== "GET") return fail("method_not_allowed", 405);
       const includeResolved = url.searchParams.get("includeResolved") === "true";
-      const listed = await listMeetingFindings(db, userId, meetingId, { includeResolved });
+      const ownerUserId = url.searchParams.get("ownerUserId") || null;
+      const projectId = url.searchParams.get("projectId") || null;
+      const listed = await listMeetingFindings(db, userId, meetingId, { ownerUserId, projectId, includeResolved });
+      if (!listed.ok) return contextAccessFail(listed.error, listed.status ?? 403, projectId || "");
       return accountJSON(listed, 200);
     }
 
@@ -1564,10 +2229,11 @@ export async function contextRoutes(request, env, userId, segments) {
       const body = parsed.body;
       const outcome = await resolveMeetingFinding(db, userId, meetingId, findingId, {
         action: body.action,
+        ownerUserId: typeof body.ownerUserId === "string" && body.ownerUserId.trim() ? body.ownerUserId.trim() : null,
         projectId: typeof body.projectId === "string" && body.projectId.trim() ? body.projectId.trim() : null,
         actorName: userId,
       });
-      if (!outcome.ok) return fail(outcome.error, outcome.status ?? 400);
+      if (!outcome.ok) return contextAccessFail(outcome.error, outcome.status ?? 400, typeof body.projectId === "string" ? body.projectId : "");
       return accountJSON({
         ok: true,
         finding: outcome.finding,
@@ -1652,18 +2318,59 @@ export async function contextRoutes(request, env, userId, segments) {
         });
         const persisted = await persistMeetingAnalysis(db, userId, meetingId, analysis, { transcriptText, activeProjectStates });
         let pendingState = await listMeetingFindings(db, userId, meetingId);
-        const decisionsPass = pendingState.pendingCount > 0
-          ? await runBoundedDecisionsPass(db, env, userId, meetingId, {
-            transcriptText,
-            authorizedAudioRef: body.authorizedAudioRef && typeof body.authorizedAudioRef === "object" ? body.authorizedAudioRef : null,
-            pendingFindings: pendingState.findings,
-          })
-          : { attempted: false, resolved: 0, remaining: pendingState.pendingCount };
-        if (decisionsPass.resolved > 0) {
-          pendingState = await listMeetingFindings(db, userId, meetingId);
+        let decisionsPass = { attempted: false, resolved: 0, remaining: pendingState.pendingCount };
+        let planner = null;
+        try {
+          decisionsPass = pendingState.pendingCount > 0
+            ? await runBoundedDecisionsPass(db, env, userId, meetingId, {
+              transcriptText,
+              authorizedAudioRef: null,
+              pendingFindings: pendingState.findings,
+            })
+            : { attempted: false, resolved: 0, remaining: pendingState.pendingCount };
+          if (decisionsPass.resolved > 0) {
+            pendingState = await listMeetingFindings(db, userId, meetingId);
+          }
+          if ((decisionsPass.suggestions?.length ?? 0) > 0 || (decisionsPass.contradictions?.length ?? 0) > 0) {
+            const auditLines = [];
+            for (const s of decisionsPass.suggestions ?? []) auditLines.push(`- Suggestion: ${s}`);
+            for (const c of decisionsPass.contradictions ?? []) auditLines.push(`- Contradiction: ${c}`);
+            const primaryProjectId = (analysis.assigned_projects ?? []).length === 1
+              ? analysis.assigned_projects[0]
+              : null;
+            const auditText = auditLines.join("\n");
+            const auditFingerprint = createHash("sha256")
+              .update(JSON.stringify({ suggestions: decisionsPass.suggestions ?? [], contradictions: decisionsPass.contradictions ?? [] }))
+              .digest("hex")
+              .slice(0, 12);
+            const savedAuditRev = await saveAndReviewContextRevision(db, userId, {
+              projectId: primaryProjectId,
+              sessionId: meetingId,
+              stage: "synthesizing",
+              modelVersion: String(env?.IMBA_GEMINI_DECISIONS_MODEL || "gemini-2.5-flash"),
+              promptVersion: `decisions-pass-1:${auditFingerprint}`,
+              summaryMd: auditText,
+              decisionsAudit: {
+                suggestions: decisionsPass.suggestions ?? [],
+                contradictions: decisionsPass.contradictions ?? [],
+                flaggedSpans: decisionsPass.flaggedSpans ?? [],
+              },
+              dedupe: true,
+            });
+            decisionsPass.revisionId = savedAuditRev.id;
+          }
+          planner = pendingState.pendingCount && imbaRuntimeDefaults(env).plannerReview
+            ? await pendingPlanner(meetingId, transcriptText, pendingState.findings) : null;
+        } catch {
+          decisionsPass = {
+            ...decisionsPass,
+            attempted: true,
+            resolved: 0,
+            remaining: pendingState.pendingCount,
+            error: "decisions_pass_failed",
+          };
+          planner = null;
         }
-        const planner = pendingState.pendingCount && imbaRuntimeDefaults(env).plannerReview
-          ? await pendingPlanner(meetingId, transcriptText, pendingState.findings) : null;
 
         const autoPublications = [];
         for (const projId of analysis.assigned_projects ?? []) {
@@ -1693,10 +2400,14 @@ export async function contextRoutes(request, env, userId, segments) {
           ...(autoPublications.length > 0 ? { autoPublications } : {}),
         }, 200);
       } catch (err) {
-        const code = /^(llm_http_\d{3}|empty_llm_choice|invalid_json_model_response|empty_model_response|invalid_analysis_schema|analysis_schema_unavailable)$/.test(err?.message)
+        if (err instanceof SchemaMigrationError) {
+          report("failed", err.code || "schema_migration_failed");
+          return fail(err.code || "schema_migration_failed", 503);
+        }
+        const code = /^(llm_http_\d{3}|empty_llm_choice|invalid_json_model_response|empty_model_response|invalid_analysis_schema|analysis_schema_unavailable|analysis_deadline_exceeded)$/.test(err?.message)
           ? err.message : analysis ? "analysis_persistence_failed" : "analysis_failed";
         report("failed", code);
-        return fail(code, analysis ? 500 : 502);
+        return fail(code, err?.message === "analysis_schema_unavailable" ? 503 : analysis ? 500 : 502);
       }
     }
     return fail("not_found", 404);

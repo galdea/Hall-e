@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { ensureImbaSchema, resolveAuthorizedProjectCorpus } from "./imba-authz.mjs";
-import { applyVersionedMutation } from "./imba-sync.mjs";
+import { applyVersionedMutation, recordTombstone } from "./imba-sync.mjs";
 
 export const VALID_ARTIFACT_KINDS = new Set([
   "stakeholder_interview",
@@ -30,6 +30,12 @@ export const FORBIDDEN_INTERVIEW_STATUSES = new Set([
   "implemented_verified",
 ]);
 
+const ALLOWED_STATUSES_BY_KIND = {
+  stakeholder_interview: new Set(["observed_need", "hypothesis", "proposed", "superseded"]),
+  technical_decision: new Set(["hypothesis", "proposed", "accepted", "superseded"]),
+  technical_evidence: new Set(["proposed", "pr_open", "implemented_verified", "superseded"]),
+};
+
 const DEFAULT_STATUS_BY_KIND = {
   stakeholder_interview: "observed_need",
   technical_decision: "proposed",
@@ -48,6 +54,7 @@ function validateEpistemicItemFields({
   sourceId,
   excerptQuote,
   visibility,
+  allowExistingStatus = null,
 }) {
   if (!VALID_ARTIFACT_KINDS.has(artifactKind)) {
     return { ok: false, status: 400, error: "invalid_artifact_kind" };
@@ -61,6 +68,9 @@ function validateEpistemicItemFields({
       status: 400,
       error: "stakeholder_interview_cannot_be_implemented_or_closed_decision",
     };
+  }
+  if (claimStatus !== allowExistingStatus && !ALLOWED_STATUSES_BY_KIND[artifactKind]?.has(claimStatus)) {
+    return { ok: false, status: 400, error: "invalid_claim_status_for_kind" };
   }
   if (!VALID_VISIBILITIES.has(visibility)) {
     return { ok: false, status: 400, error: "invalid_visibility" };
@@ -133,7 +143,7 @@ function authorizeContextItemRow(authz, row) {
 
 async function resolveAccessibleContextItemLink(db, authz, projectId, targetId, notFoundError) {
   const target = await db.prepare(
-    "SELECT id, visibility, author_user_id, occurred_at, source_type, source_id FROM imba_context_items WHERE owner_user_id=? AND project_id=? AND id=? AND revoked_at IS NULL"
+    "SELECT id, artifact_kind, supersedes_item_id, visibility, author_user_id, occurred_at, source_type, source_id FROM imba_context_items WHERE owner_user_id=? AND project_id=? AND id=? AND revoked_at IS NULL"
   ).bind(authz.ownerUserId, projectId, targetId).first();
   if (!target) {
     return { ok: false, status: 404, error: notFoundError };
@@ -141,6 +151,20 @@ async function resolveAccessibleContextItemLink(db, authz, projectId, targetId, 
   const denied = authorizeContextItemRow(authz, target);
   if (denied) return denied;
   return { ok: true, target };
+}
+
+async function detectSupersedeCycle(db, ownerUserId, projectId, selfId, startTargetId) {
+  const seen = new Set([selfId]);
+  let cursor = startTargetId;
+  for (let hop = 0; hop < 50 && cursor; hop++) {
+    if (seen.has(cursor)) return true;
+    seen.add(cursor);
+    const row = await db.prepare(
+      "SELECT supersedes_item_id FROM imba_context_items WHERE owner_user_id=? AND project_id=? AND id=?"
+    ).bind(ownerUserId, projectId, cursor).first();
+    cursor = row?.supersedes_item_id ?? null;
+  }
+  return false;
 }
 
 /**
@@ -201,15 +225,37 @@ export async function createContextItem(db, actorUserId, {
   if (!valid.ok) return valid;
 
   const resolvedOwner = authz.ownerUserId;
+  const resolvedProjectId = authz.project.id;
   const cleanSupersedes = supersedesItemId ? cleanString(supersedesItemId) : null;
   const cleanAddresses = addressesItemId ? cleanString(addressesItemId) : null;
 
+  if (cleanSupersedes && cleanSupersedes === id) {
+    return { ok: false, status: 400, error: "cannot_supersede_self" };
+  }
+  if (cleanAddresses && cleanAddresses === id) {
+    return { ok: false, status: 400, error: "cannot_address_self" };
+  }
+
+  let supersededTarget = null;
   if (cleanSupersedes) {
-    const res = await resolveAccessibleContextItemLink(db, authz, projectId, cleanSupersedes, "superseded_item_not_found");
+    const res = await resolveAccessibleContextItemLink(db, authz, resolvedProjectId, cleanSupersedes, "superseded_item_not_found");
     if (!res.ok) return res;
+    if (cleanVisibility === "private_draft" && res.target.visibility === "project_shared") {
+      return { ok: false, status: 403, error: "private_draft_cannot_supersede_shared" };
+    }
+    if (!authz.isAdmin && res.target.author_user_id !== actorUserId) {
+      return { ok: false, status: 403, error: "insufficient_role" };
+    }
+    if (res.target.artifact_kind !== kind) {
+      return { ok: false, status: 400, error: "invalid_supersede_kind_transition" };
+    }
+    if (await detectSupersedeCycle(db, resolvedOwner, resolvedProjectId, id, cleanSupersedes)) {
+      return { ok: false, status: 409, error: "supersede_cycle_detected" };
+    }
+    supersededTarget = res.target;
   }
   if (cleanAddresses) {
-    const res = await resolveAccessibleContextItemLink(db, authz, projectId, cleanAddresses, "addressed_item_not_found");
+    const res = await resolveAccessibleContextItemLink(db, authz, resolvedProjectId, cleanAddresses, "addressed_item_not_found");
     if (!res.ok) return res;
   }
 
@@ -232,7 +278,7 @@ export async function createContextItem(db, actorUserId, {
     `).bind(
       resolvedOwner,
       id,
-      projectId,
+      resolvedProjectId,
       kind,
       resolvedStatus,
       cleanTitle,
@@ -259,7 +305,7 @@ export async function createContextItem(db, actorUserId, {
         UPDATE imba_context_items
         SET claim_status = 'superseded', revision = revision + 1, updated_at = ?
         WHERE owner_user_id = ? AND project_id = ? AND id = ? AND revoked_at IS NULL
-      `).bind(nowIso, resolvedOwner, projectId, cleanSupersedes)
+      `).bind(nowIso, resolvedOwner, resolvedProjectId, cleanSupersedes)
     );
   }
 
@@ -272,14 +318,35 @@ export async function createContextItem(db, actorUserId, {
     return { ok: false, status: 409, error: "context_item_exists" };
   }
 
+  if (supersededTarget && supersededTarget.visibility === "project_shared") {
+    const updatedTarget = await db.prepare(
+      "SELECT revision FROM imba_context_items WHERE owner_user_id=? AND project_id=? AND id=?"
+    ).bind(resolvedOwner, resolvedProjectId, cleanSupersedes).first();
+    await applyVersionedMutation(db, resolvedOwner, {
+      scopeId: resolvedProjectId,
+      idempotencyKey: `context_item_superseded:${cleanSupersedes}:by:${id}:r${Number(updatedTarget?.revision ?? 2)}`,
+      eventType: "context_item_upserted",
+      payload: {
+        itemId: cleanSupersedes,
+        projectId: resolvedProjectId,
+        artifactKind: supersededTarget.artifact_kind,
+        claimStatus: "superseded",
+        supersededByItemId: id,
+        revision: Number(updatedTarget?.revision ?? 2),
+      },
+      actorUserId,
+      nowIso,
+    });
+  }
+
   if (cleanVisibility === "project_shared") {
     await applyVersionedMutation(db, resolvedOwner, {
-      scopeId: projectId,
+      scopeId: resolvedProjectId,
       idempotencyKey: `context_item_create:${id}:r1`,
       eventType: "context_item_upserted",
       payload: {
         itemId: id,
-        projectId,
+        projectId: resolvedProjectId,
         artifactKind: kind,
         claimStatus: resolvedStatus,
         supersedesItemId: cleanSupersedes,
@@ -292,7 +359,7 @@ export async function createContextItem(db, actorUserId, {
 
   const saved = await db.prepare(
     "SELECT * FROM imba_context_items WHERE owner_user_id=? AND project_id=? AND id=?"
-  ).bind(resolvedOwner, projectId, id).first();
+  ).bind(resolvedOwner, resolvedProjectId, id).first();
 
   return { ok: true, item: serializeContextItem(saved) };
 }
@@ -314,6 +381,7 @@ export async function updateContextItem(db, actorUserId, {
   sourceRef = undefined,
   repoFullName = undefined,
   excerptQuote = undefined,
+  untrustedEvidence = undefined,
   visibility = undefined,
   expectedRevision = undefined,
   nowIso = new Date().toISOString(),
@@ -327,9 +395,10 @@ export async function updateContextItem(db, actorUserId, {
   if (!authz.allowed) return authzFailure(authz, projectId);
 
   const resolvedOwner = authz.ownerUserId;
+  const resolvedProjectId = authz.project.id;
   const existing = await db.prepare(
     "SELECT * FROM imba_context_items WHERE owner_user_id=? AND project_id=? AND id=? AND revoked_at IS NULL"
-  ).bind(resolvedOwner, projectId, itemId).first();
+  ).bind(resolvedOwner, resolvedProjectId, itemId).first();
   if (!existing) return { ok: false, status: 404, error: "context_item_not_found" };
 
   const denied = authorizeContextItemRow(authz, existing);
@@ -361,6 +430,9 @@ export async function updateContextItem(db, actorUserId, {
   const nextSourceRef = sourceRef !== undefined ? cleanString(sourceRef) : existing.source_ref;
   const nextRepo = repoFullName !== undefined ? cleanString(repoFullName) : existing.repo_full_name;
   const nextQuote = excerptQuote !== undefined ? cleanString(excerptQuote) : existing.excerpt_quote;
+  const nextUntrusted = untrustedEvidence !== undefined
+    ? (untrustedEvidence ? 1 : 0)
+    : Number(existing.untrusted_evidence ?? 0);
   const nextVisibility = visibility !== undefined ? cleanString(visibility) : existing.visibility;
   const nextSupersedes = supersedesItemId !== undefined
     ? (supersedesItemId ? cleanString(supersedesItemId) : null)
@@ -377,15 +449,37 @@ export async function updateContextItem(db, actorUserId, {
     sourceId: nextSourceId,
     excerptQuote: nextQuote,
     visibility: nextVisibility,
+    allowExistingStatus: existing.claim_status,
   });
   if (!valid.ok) return valid;
 
-  if (supersedesItemId !== undefined && nextSupersedes && nextSupersedes !== existing.id) {
-    const res = await resolveAccessibleContextItemLink(db, authz, projectId, nextSupersedes, "superseded_item_not_found");
-    if (!res.ok) return res;
+  if (nextSupersedes && nextSupersedes === existing.id) {
+    return { ok: false, status: 400, error: "cannot_supersede_self" };
   }
-  if (addressesItemId !== undefined && nextAddresses && nextAddresses !== existing.id) {
-    const res = await resolveAccessibleContextItemLink(db, authz, projectId, nextAddresses, "addressed_item_not_found");
+  if (nextAddresses && nextAddresses === existing.id) {
+    return { ok: false, status: 400, error: "cannot_address_self" };
+  }
+
+  let supersededTarget = null;
+  if (supersedesItemId !== undefined && nextSupersedes) {
+    const res = await resolveAccessibleContextItemLink(db, authz, resolvedProjectId, nextSupersedes, "superseded_item_not_found");
+    if (!res.ok) return res;
+    if (nextVisibility === "private_draft" && res.target.visibility === "project_shared") {
+      return { ok: false, status: 403, error: "private_draft_cannot_supersede_shared" };
+    }
+    if (!authz.isAdmin && res.target.author_user_id !== actorUserId) {
+      return { ok: false, status: 403, error: "insufficient_role" };
+    }
+    if (res.target.artifact_kind !== existing.artifact_kind) {
+      return { ok: false, status: 400, error: "invalid_supersede_kind_transition" };
+    }
+    if (await detectSupersedeCycle(db, resolvedOwner, resolvedProjectId, existing.id, nextSupersedes)) {
+      return { ok: false, status: 409, error: "supersede_cycle_detected" };
+    }
+    supersededTarget = res.target;
+  }
+  if (addressesItemId !== undefined && nextAddresses) {
+    const res = await resolveAccessibleContextItemLink(db, authz, resolvedProjectId, nextAddresses, "addressed_item_not_found");
     if (!res.ok) return res;
   }
 
@@ -398,7 +492,7 @@ export async function updateContextItem(db, actorUserId, {
       UPDATE imba_context_items
       SET claim_status = ?, title = ?, body_md = ?, supersedes_item_id = ?, addresses_item_id = ?,
           source_type = ?, source_id = ?, source_ref = ?, repo_full_name = ?, excerpt_quote = ?,
-          visibility = ?, revision = ?, updated_at = ?
+          untrusted_evidence = ?, visibility = ?, revision = ?, updated_at = ?
       WHERE owner_user_id = ? AND project_id = ? AND id = ? AND revision = ? AND revoked_at IS NULL
     `).bind(
       nextStatus,
@@ -411,11 +505,12 @@ export async function updateContextItem(db, actorUserId, {
       nextSourceRef,
       nextRepo,
       nextQuote,
+      nextUntrusted,
       nextVisibility,
       nextRev,
       nowIso,
       resolvedOwner,
-      projectId,
+      resolvedProjectId,
       existing.id,
       Number(existing.revision),
     ),
@@ -430,8 +525,8 @@ export async function updateContextItem(db, actorUserId, {
         WHERE owner_user_id = ? AND project_id = ? AND id = ? AND revoked_at IS NULL
           AND EXISTS (SELECT 1 FROM imba_context_items won
                       WHERE won.owner_user_id = ? AND won.project_id = ? AND won.id = ? AND won.revision = ?)
-      `).bind(nowIso, resolvedOwner, projectId, nextSupersedes,
-        resolvedOwner, projectId, existing.id, nextRev)
+      `).bind(nowIso, resolvedOwner, resolvedProjectId, nextSupersedes,
+        resolvedOwner, resolvedProjectId, existing.id, nextRev)
     );
   }
 
@@ -440,19 +535,60 @@ export async function updateContextItem(db, actorUserId, {
     return { ok: false, status: 409, error: "revision_conflict" };
   }
 
+  if (supersededTarget && nextSupersedes !== existing.supersedes_item_id && supersededTarget.visibility === "project_shared") {
+    const updatedTarget = await db.prepare(
+      "SELECT revision FROM imba_context_items WHERE owner_user_id=? AND project_id=? AND id=?"
+    ).bind(resolvedOwner, resolvedProjectId, nextSupersedes).first();
+    await applyVersionedMutation(db, resolvedOwner, {
+      scopeId: resolvedProjectId,
+      idempotencyKey: `context_item_superseded:${nextSupersedes}:by:${existing.id}:r${Number(updatedTarget?.revision ?? 2)}`,
+      eventType: "context_item_upserted",
+      payload: {
+        itemId: nextSupersedes,
+        projectId: resolvedProjectId,
+        artifactKind: supersededTarget.artifact_kind,
+        claimStatus: "superseded",
+        supersededByItemId: existing.id,
+        revision: Number(updatedTarget?.revision ?? 2),
+      },
+      actorUserId,
+      nowIso,
+    });
+  }
+
   if (nextVisibility === "project_shared") {
     // The outbox key carries the revision this edit won, so a replay deduplicates. A collision that
     // still reaches the unique index means another writer owns that revision: a conflict, not a 503.
     try {
       await applyVersionedMutation(db, resolvedOwner, {
-        scopeId: projectId,
+        scopeId: resolvedProjectId,
         idempotencyKey: `context_item_update:${existing.id}:r${nextRev}`,
         eventType: "context_item_upserted",
         payload: {
           itemId: existing.id,
-          projectId,
+          projectId: resolvedProjectId,
           artifactKind: existing.artifact_kind,
           claimStatus: nextStatus,
+          revision: nextRev,
+        },
+        actorUserId,
+        nowIso,
+      });
+    } catch (error) {
+      if (!/UNIQUE constraint failed/i.test(String(error?.message ?? error))) throw error;
+      return { ok: false, status: 409, error: "revision_conflict" };
+    }
+  } else if (existing.visibility === "project_shared" && nextVisibility !== "project_shared") {
+    try {
+      await applyVersionedMutation(db, resolvedOwner, {
+        scopeId: resolvedProjectId,
+        idempotencyKey: `context_item_unshare:${existing.id}:r${nextRev}`,
+        eventType: "context_item_unshared",
+        payload: {
+          itemId: existing.id,
+          projectId: resolvedProjectId,
+          artifactKind: existing.artifact_kind,
+          visibility: nextVisibility,
           revision: nextRev,
         },
         actorUserId,
@@ -466,7 +602,7 @@ export async function updateContextItem(db, actorUserId, {
 
   const updated = await db.prepare(
     "SELECT * FROM imba_context_items WHERE owner_user_id=? AND project_id=? AND id=?"
-  ).bind(resolvedOwner, projectId, existing.id).first();
+  ).bind(resolvedOwner, resolvedProjectId, existing.id).first();
   return { ok: true, item: serializeContextItem(updated) };
 }
 
@@ -485,9 +621,10 @@ export async function revokeContextItem(db, actorUserId, {
   if (!authz.allowed) return authzFailure(authz, projectId);
 
   const resolvedOwner = authz.ownerUserId;
+  const resolvedProjectId = authz.project.id;
   const existing = await db.prepare(
     "SELECT * FROM imba_context_items WHERE owner_user_id=? AND project_id=? AND id=? AND revoked_at IS NULL"
-  ).bind(resolvedOwner, projectId, itemId).first();
+  ).bind(resolvedOwner, resolvedProjectId, itemId).first();
   if (!existing) return { ok: false, status: 404, error: "context_item_not_found" };
 
   const denied = authorizeContextItemRow(authz, existing);
@@ -500,9 +637,34 @@ export async function revokeContextItem(db, actorUserId, {
   const nextRev = Number(existing.revision) + 1;
   await db.prepare(
     "UPDATE imba_context_items SET revoked_at=?, revision=?, updated_at=? WHERE owner_user_id=? AND project_id=? AND id=?"
-  ).bind(nowIso, nextRev, nowIso, resolvedOwner, projectId, existing.id).run();
+  ).bind(nowIso, nextRev, nowIso, resolvedOwner, resolvedProjectId, existing.id).run();
 
-  return { ok: true, id: existing.id, projectId, revokedAt: nowIso, revision: nextRev };
+  if (existing.visibility === "project_shared") {
+    await recordTombstone(db, resolvedOwner, {
+      scopeId: resolvedProjectId,
+      entityType: "context_item",
+      entityId: existing.id,
+      deletedBy: actorUserId,
+      actorUserId,
+      revision: nextRev,
+      nowIso,
+    });
+    await applyVersionedMutation(db, resolvedOwner, {
+      scopeId: resolvedProjectId,
+      idempotencyKey: `context_item_revoke:${existing.id}:r${nextRev}`,
+      eventType: "context_item_revoked",
+      payload: {
+        itemId: existing.id,
+        projectId: resolvedProjectId,
+        artifactKind: existing.artifact_kind,
+        revision: nextRev,
+      },
+      actorUserId,
+      nowIso,
+    });
+  }
+
+  return { ok: true, id: existing.id, projectId: resolvedProjectId, revokedAt: nowIso, revision: nextRev };
 }
 
 /**
@@ -510,7 +672,8 @@ export async function revokeContextItem(db, actorUserId, {
  * - `technical_evidence`
  * - `technical_decisions`
  * - `stakeholder_interviews`
- * Hard epistemic rule: `implementationVerified: technical_evidence.length > 0`.
+ * Hard epistemic rule: `implementationVerified` requires at least one non-superseded
+ * `technical_evidence` item with `claimStatus === "implemented_verified"`.
  */
 export async function getAuthorizedEpistemicBlocks(db, authz, {
   artifactKind = null,
@@ -546,7 +709,7 @@ export async function getAuthorizedEpistemicBlocks(db, authz, {
   const stakeholder_interviews = items.filter(i => i.artifactKind === "stakeholder_interview");
 
   return {
-    implementationVerified: technical_evidence.length > 0,
+    implementationVerified: technical_evidence.some(i => i.claimStatus === "implemented_verified"),
     technical_evidence,
     technical_decisions,
     stakeholder_interviews,
