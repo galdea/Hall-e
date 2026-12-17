@@ -181,9 +181,9 @@ async function runBoundedDecisionsPass(db, env, userId, meetingId, {
     endMs: idx * 20_000 + 1000,
   }));
   const findRef = quote => {
-    const q = String(quote ?? "").trim().toLowerCase();
+    const q = String(quote ?? "").trim();
     if (!q) return "session:0";
-    const hit = transcriptSegments.find(s => s.text.toLowerCase().includes(q.slice(0, 40)));
+    const hit = transcriptSegments.find(s => s.text.includes(q));
     return hit ? hit.id : "session:0";
   };
   const candidateTasks = candidates
@@ -222,40 +222,38 @@ async function runBoundedDecisionsPass(db, env, userId, meetingId, {
     return { attempted: true, resolved: 0, remaining, error: "decisions_pass_failed" };
   }
 
-  // Conservative promotion: only resolve a non-superseding finding with explicit high-certainty
-  // textual evidence and a known project_id; anything doubtful remains held for human confirmation.
-  const candidateById = new Map(candidates.map(f => [f.id, f]));
-  let resolved = 0;
-  if (Array.isArray(evalResult?.resolutions)) {
-    for (const res of evalResult.resolutions) {
-      const finding = candidateById.get(res?.findingId);
-      if (!finding) continue;
-      if (finding.claim_status === "supersedes_candidate") continue;
-      if (!finding.project_id) continue;
-      if (res?.action !== "confirm" || res?.clearEvidence !== true || res?.uncertain === true) continue;
-      if (Number(res?.confidence) < 0.9) continue;
-      try {
-        const outcome = await resolveMeetingFinding(db, userId, meetingId, finding.id, {
-          action: "confirm",
-          projectId: finding.project_id,
-          actorType: "halle_ai",
-          actorName: "gemini-decisions",
-        });
-        if (outcome.ok) resolved++;
-      } catch {
-        // Fail-safe: keep finding held for human review.
-      }
-    }
-  }
-
+  // A second model can suggest a review, never act as its human reviewer.
   return {
     attempted: true,
-    resolved,
-    remaining: Math.max(0, remaining - resolved),
+    resolved: 0,
+    remaining,
     ...(evalResult?.skippedReason ? { skippedReason: evalResult.skippedReason } : {}),
     ...(Array.isArray(evalResult?.suggestions) && evalResult.suggestions.length > 0 ? { suggestions: evalResult.suggestions } : {}),
     ...(Array.isArray(evalResult?.contradictions) && evalResult.contradictions.length > 0 ? { contradictions: evalResult.contradictions } : {}),
   };
+}
+
+// Reuse the extracted findings. No model or audio adapter runs in this draft.
+async function pendingPlanner(meetingId, transcriptText, findings) {
+  const transcriptSegments = [];
+  const rawCandidates = { tasks: [], decisions: [] };
+  for (const finding of findings) {
+    if (!["task", "decision"].includes(finding.kind)) continue;
+    const quote = finding.source_quote;
+    const payload = JSON.parse(finding.payload_json || "{}");
+    const offset = payload.source_offset;
+    const linked = Boolean(finding.quote_verified && quote && Number.isInteger(offset)
+      && offset >= 0 && transcriptText.startsWith(quote, offset));
+    const segmentId = linked ? `text:${offset}:${offset + quote.length}` : null;
+    if (linked) transcriptSegments.push({ id: segmentId, text: quote });
+    const item = { id: finding.id, segmentId, sourceQuote: quote, conditional: finding.claim_status === "conditional" };
+    if (finding.kind === "task") {
+      rawCandidates.tasks.push({ ...item, title: finding.title, owner: payload.owner, dueDate: payload.due_date });
+    } else {
+      rawCandidates.decisions.push({ ...item, decision: finding.title });
+    }
+  }
+  return buildPlannerDraft({ sessionId: meetingId, transcriptSegments, rawCandidates });
 }
 
 function summarizePendingFindings(findings = []) {
@@ -1585,90 +1583,121 @@ export async function contextRoutes(request, env, userId, segments) {
       const transcriptText = String(body.transcriptText ?? "").trim();
       if (!transcriptText) return fail("transcript_required", 400);
       const apiKey = env.ACCOUNT_CONTEXT_LLM_KEY;
-      if (!apiKey) return fail("context_llm_unconfigured", 503);
-
-      const { projects, people, correctionRules } = await loadUserCatalog(db, userId);
-      const activeProjectStates = await loadActiveProjectStates(db, userId, projects, meetingId);
-      const rawNearby = Array.isArray(body.nearbyMeetings) ? body.nearbyMeetings.slice(0, 5) : [];
-      const nearbyMeetings = rawNearby
-        .filter(item => item && typeof item === "object" && String(item.dedupKey ?? item.dedup_key ?? "").trim())
-        .map(item => ({
-          dedupKey: String(item.dedupKey ?? item.dedup_key ?? "").trim().slice(0, 160),
-          title: String(item.title ?? "").trim().slice(0, 160),
-          startTs: String(item.startTs ?? "").trim().slice(0, 64),
-          endTs: String(item.endTs ?? "").trim().slice(0, 64),
-          minutesDelta: Number.isFinite(Number(item.minutesDelta)) ? Number(item.minutesDelta) : null,
-          attendees: Array.isArray(item.attendees) ? item.attendees.slice(0, 20) : [],
-          organizerEmail: String(item.organizerEmail ?? "").trim().slice(0, 160),
-          recommendedProjectId: item.recommendedProjectId ? String(item.recommendedProjectId).trim().slice(0, 80) : null,
-          recommendedProjectName: item.recommendedProjectName ? String(item.recommendedProjectName).trim().slice(0, 120) : null,
-        }));
-      const startedAt = typeof body.startedAt === "string" && body.startedAt.trim()
-        ? body.startedAt.trim().slice(0, 64)
-        : null;
-      const analysis = await analyzeMeetingTranscript({
-        activeProjectStates,
-        verifyQuotes: true,
-        meeting: {
-          title: body.title || "",
-          date: body.date || new Date().toISOString().slice(0, 10),
-          startedAt,
-          currentProject: body.currentProject || "Unclassified",
-          attendees: Array.isArray(body.attendees) ? body.attendees : [],
-          organizerEmail: body.organizerEmail || "",
-          winnerAccountEmail: body.winnerAccountEmail || "",
-          calendarId: body.calendarId || "",
-          descriptionText: body.descriptionText || "",
-          nearbyMeetings,
-          correctionRules,
-        },
-        transcriptText,
-        projects,
-        people,
-        llmConfig: {
-          apiKey,
-          baseUrl: env.ACCOUNT_CONTEXT_LLM_BASE_URL || DEFAULT_MISTRAL_BASE_URL,
-          model: env.ACCOUNT_CONTEXT_LLM_MODEL || DEFAULT_MISTRAL_MODEL,
-        },
-      });
-      const persisted = await persistMeetingAnalysis(db, userId, meetingId, analysis, { transcriptText, activeProjectStates });
-      let pendingState = await listMeetingFindings(db, userId, meetingId);
-      const decisionsPass = pendingState.pendingCount > 0
-        ? await runBoundedDecisionsPass(db, env, userId, meetingId, {
-          transcriptText,
-          authorizedAudioRef: body.authorizedAudioRef && typeof body.authorizedAudioRef === "object" ? body.authorizedAudioRef : null,
-          pendingFindings: pendingState.findings,
-        })
-        : { attempted: false, resolved: 0, remaining: pendingState.pendingCount };
-      if (decisionsPass.resolved > 0) {
-        pendingState = await listMeetingFindings(db, userId, meetingId);
+      const started = Date.now();
+      const baseUrl = env.ACCOUNT_CONTEXT_LLM_BASE_URL || DEFAULT_MISTRAL_BASE_URL;
+      const provider = ({
+        "api.mistral.ai": "mistral", "api.openai.com": "openai",
+        "generativelanguage.googleapis.com": "google",
+      })[URL.canParse(baseUrl) ? new URL(baseUrl).hostname : ""] ?? "custom";
+      let analysis;
+      const report = (status, errorCode = null) => {
+        const metadata = {
+          provider, reported_models: analysis?.reported_models ?? [],
+          prompt_version: "context-es-2", latency_ms: Date.now() - started,
+          usage: analysis?.metered_chunks ? analysis.usage : null,
+          metered_chunks: analysis?.metered_chunks ?? 0, chunks: analysis?.chunks_processed ?? null,
+          status, error_code: errorCode,
+        };
+        console.info("context_analysis", JSON.stringify(metadata));
+        return metadata;
+      };
+      if (!apiKey) {
+        report("failed", "context_llm_unconfigured");
+        return fail("context_llm_unconfigured", 503);
       }
-
-      const autoPublications = [];
-      for (const projId of analysis.assigned_projects ?? []) {
-        const segs = (analysis.segments ?? []).filter(s => s.segment_kind === "project_topic" && s.project_id === projId);
-        if (!legacyAutoPublish(env)) break;
-        if (segs.length === 0 || segs.some(s => s.routing_status === "needs_review")) continue;
-        const summaryMd = segs.map(s => `## ${s.title || "Topic"}\n${s.summary || ""}`).join("\n\n").trim();
-        if (!summaryMd) continue;
-        const autoRes = await autoPublishProjectMeetingIfEnabled(db, userId, {
-          projectId: projId,
-          meetingId,
+      try {
+        const { projects, people, correctionRules } = await loadUserCatalog(db, userId);
+        const activeProjectStates = await loadActiveProjectStates(db, userId, projects, meetingId);
+        const rawNearby = Array.isArray(body.nearbyMeetings) ? body.nearbyMeetings.slice(0, 5) : [];
+        const nearbyMeetings = rawNearby
+          .filter(item => item && typeof item === "object" && String(item.dedupKey ?? item.dedup_key ?? "").trim())
+          .map(item => ({
+            dedupKey: String(item.dedupKey ?? item.dedup_key ?? "").trim().slice(0, 160),
+            title: String(item.title ?? "").trim().slice(0, 160),
+            startTs: String(item.startTs ?? "").trim().slice(0, 64),
+            endTs: String(item.endTs ?? "").trim().slice(0, 64),
+            minutesDelta: Number.isFinite(Number(item.minutesDelta)) ? Number(item.minutesDelta) : null,
+            attendees: Array.isArray(item.attendees) ? item.attendees.slice(0, 20) : [],
+            organizerEmail: String(item.organizerEmail ?? "").trim().slice(0, 160),
+            recommendedProjectId: item.recommendedProjectId ? String(item.recommendedProjectId).trim().slice(0, 80) : null,
+            recommendedProjectName: item.recommendedProjectName ? String(item.recommendedProjectName).trim().slice(0, 120) : null,
+          }));
+        const startedAt = typeof body.startedAt === "string" && body.startedAt.trim()
+          ? body.startedAt.trim().slice(0, 64)
+          : null;
+        analysis = await analyzeMeetingTranscript({
+          activeProjectStates,
+          verifyQuotes: true,
+          meeting: {
+            title: body.title || "",
+            date: body.date || new Date().toISOString().slice(0, 10),
+            startedAt,
+            currentProject: body.currentProject || "Unclassified",
+            attendees: Array.isArray(body.attendees) ? body.attendees : [],
+            organizerEmail: body.organizerEmail || "",
+            winnerAccountEmail: body.winnerAccountEmail || "",
+            calendarId: body.calendarId || "",
+            descriptionText: body.descriptionText || "",
+            nearbyMeetings,
+            correctionRules,
+          },
           transcriptText,
-          summaryMd,
+          projects,
+          people,
+          llmConfig: {
+            apiKey,
+            baseUrl,
+            model: env.ACCOUNT_CONTEXT_LLM_MODEL || DEFAULT_MISTRAL_MODEL,
+          },
         });
-        if (autoRes?.published || autoRes?.reason === "private_override") {
-          autoPublications.push(autoRes);
+        const persisted = await persistMeetingAnalysis(db, userId, meetingId, analysis, { transcriptText, activeProjectStates });
+        let pendingState = await listMeetingFindings(db, userId, meetingId);
+        const decisionsPass = pendingState.pendingCount > 0
+          ? await runBoundedDecisionsPass(db, env, userId, meetingId, {
+            transcriptText,
+            authorizedAudioRef: body.authorizedAudioRef && typeof body.authorizedAudioRef === "object" ? body.authorizedAudioRef : null,
+            pendingFindings: pendingState.findings,
+          })
+          : { attempted: false, resolved: 0, remaining: pendingState.pendingCount };
+        if (decisionsPass.resolved > 0) {
+          pendingState = await listMeetingFindings(db, userId, meetingId);
         }
+        const planner = pendingState.pendingCount && imbaRuntimeDefaults(env).plannerReview
+          ? await pendingPlanner(meetingId, transcriptText, pendingState.findings) : null;
+
+        const autoPublications = [];
+        for (const projId of analysis.assigned_projects ?? []) {
+          const segs = (analysis.segments ?? []).filter(s => s.segment_kind === "project_topic" && s.project_id === projId);
+          if (!legacyAutoPublish(env)) break;
+          if (segs.length === 0 || segs.some(s => s.routing_status === "needs_review")) continue;
+          const summaryMd = segs.map(s => `## ${s.title || "Topic"}\n${s.summary || ""}`).join("\n\n").trim();
+          if (!summaryMd) continue;
+          const autoRes = await autoPublishProjectMeetingIfEnabled(db, userId, {
+            projectId: projId,
+            meetingId,
+            transcriptText,
+            summaryMd,
+          });
+          if (autoRes?.published || autoRes?.reason === "private_override") {
+            autoPublications.push(autoRes);
+          }
+        }
+        return accountJSON({
+          meetingId,
+          analysis,
+          persisted,
+          analysis_metadata: report(pendingState.pendingCount || analysis.needs_user_confirmation ? "review" : "ready"),
+          pending_review_findings: summarizePendingFindings(pendingState.findings),
+          decisions_pass: decisionsPass,
+          ...(planner ? { planner } : {}),
+          ...(autoPublications.length > 0 ? { autoPublications } : {}),
+        }, 200);
+      } catch (err) {
+        const code = /^(llm_http_\d{3}|empty_llm_choice|invalid_json_model_response|empty_model_response|invalid_analysis_schema|analysis_schema_unavailable)$/.test(err?.message)
+          ? err.message : analysis ? "analysis_persistence_failed" : "analysis_failed";
+        report("failed", code);
+        return fail(code, analysis ? 500 : 502);
       }
-      return accountJSON({
-        meetingId,
-        analysis,
-        persisted,
-        pending_review_findings: summarizePendingFindings(pendingState.findings),
-        decisions_pass: decisionsPass,
-        ...(autoPublications.length > 0 ? { autoPublications } : {}),
-      }, 200);
     }
     return fail("not_found", 404);
   }

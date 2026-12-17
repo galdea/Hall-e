@@ -470,6 +470,11 @@ test("HTTP findings review loop: GET /findings and POST /findings/:id/resolve (c
   });
   assert.equal(analyzeRes.status, 200, JSON.stringify(analyzeRes.body));
   assert.equal(analyzeRes.body.pending_review_findings.length, 4);
+  assert.equal(analyzeRes.body.analysis_metadata.status, "review");
+  assert.equal(analyzeRes.body.analysis_metadata.usage, null);
+  assert.deepEqual(analyzeRes.body.analysis_metadata.reported_models, []);
+  assert.equal(analyzeRes.body.planner.tasks.find(t => t.title === "Alucinación sin cita").evidence.hasEvidence, false);
+  assert.match(analyzeRes.body.planner.tasks.find(t => t.title === "Contratar diseñador").evidence.sourceRef, /^text:/);
   assert.deepEqual(analyzeRes.body.decisions_pass, { attempted: false, resolved: 0, remaining: 4 });
 
   const getRes = await ctx.request("GET", "/context/meetings/m-rev/findings", { token: nico.token });
@@ -528,6 +533,11 @@ test("HTTP findings review loop: GET /findings and POST /findings/:id/resolve (c
   assert.equal(disRes.body.promotedEntityId, null);
   assert.equal(disRes.body.finding.claim_status, "dismissed");
 
+  const repeated = await ctx.request("POST", "/context/meetings/m-rev/analyze", {
+    token: nico.token, body: { transcriptText },
+  });
+  assert.equal(repeated.status, 200);
+  assert.equal(repeated.body.pending_review_findings.length, 0);
   // Pending findings now 0; includeResolved=true shows all 4
   const afterGet = await ctx.request("GET", "/context/meetings/m-rev/findings", { token: nico.token });
   assert.equal(afterGet.body.pendingCount, 0);
@@ -605,9 +615,9 @@ test("analyze route runs bounded fail-safe Gemini Decisions pass (max 5 findings
   assert.equal(okRes.status, 200, JSON.stringify(okRes.body));
   assert.equal(receivedCount, 5);
   assert.equal(okRes.body.decisions_pass.attempted, true);
-  assert.equal(okRes.body.decisions_pass.resolved, 1);
-  assert.equal(okRes.body.decisions_pass.remaining, 6);
-  assert.equal(okRes.body.pending_review_findings.length, 6);
+  assert.equal(okRes.body.decisions_pass.resolved, 0);
+  assert.equal(okRes.body.decisions_pass.remaining, 7);
+  assert.equal(okRes.body.pending_review_findings.length, 7);
   // supersedes_candidate MUST remain held for human review despite high-confidence mock suggestion
   assert.ok(okRes.body.pending_review_findings.some(f => f.claim_status === "supersedes_candidate"));
   const oldDecStillConfirmed = await ctx.db.prepare("SELECT claim_status FROM project_decisions WHERE user_id=? AND id='d-base'").bind(nico.userId).first();
@@ -715,4 +725,37 @@ test("analyze route runs real createGeminiDecisionsAdapter text-only with IMBA_G
   assert.equal(rateLimitedRes.body.decisions_pass.attempted, true);
   assert.equal(rateLimitedRes.body.decisions_pass.skippedReason, "gemini_free_tier_rate_limited");
   assert.equal(rateLimitedRes.body.pending_review_findings.length, 1);
+});
+
+test("authenticated analysis reports upstream errors safely, usage and reported model independently of alias", async t => {
+  const ctx = setup(t);
+  const { token } = await ctx.login("pilot@example.test");
+  const request = () => ctx.request("POST", "/context/meetings/m-health/analyze",
+    { token, body: { transcriptText: "synthetic-private-marker" } });
+  const logs = [];
+  t.mock.method(console, "info", (...args) => logs.push(args.join(" ")));
+  assert.equal((await request()).status, 503);
+  ctx.env.ACCOUNT_CONTEXT_LLM_KEY = "synthetic-secret-marker";
+  let count = 0;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.equal(String(url), "https://api.mistral.ai/v1/chat/completions");
+    assert.equal(JSON.parse(init.body).model, "mistral-small-latest");
+    count++;
+    if (count === 1) return new Response("synthetic-private-marker", { status: 429 });
+    if (count === 2) return Response.json({ choices: [{ message: { content: "{}" } }] });
+    return Response.json({ model: "synthetic-2603", usage: { prompt_tokens: 4, completion_tokens: 2 },
+      choices: [{ message: { content: '{"segments":[]}' } }] });
+  });
+  assert.equal((await request()).body.error, "llm_http_429");
+  assert.equal((await request()).body.error, "invalid_analysis_schema");
+  const result = await request();
+  assert.equal(result.status, 200);
+  assert.equal(count, 3);
+  const meta = result.body.analysis_metadata;
+  assert.equal(meta.provider, "mistral");
+  assert.deepEqual(meta.reported_models, ["synthetic-2603"]);
+  assert.equal(meta.usage.total_tokens, 6);
+  assert.equal(meta.status, "ready");
+  assert.ok(meta.latency_ms >= 0);
+  assert.doesNotMatch(logs.join(" "), /synthetic-(private|secret)-marker/);
 });

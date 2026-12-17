@@ -56,7 +56,7 @@ export async function buildPlannerDraft({
       quote,
       startMs: item.startMs ?? seg?.startMs ?? null,
       endMs: item.endMs ?? seg?.endMs ?? null,
-      hasEvidence: quote.length > 0,
+      hasEvidence: Boolean(seg && quote && String(seg.text ?? "").includes(quote)),
     };
   };
 

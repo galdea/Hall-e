@@ -124,9 +124,9 @@ test("5. verificador de cita: exacto, normalizado y fuzzy", () => {
     { v: verifyQuoteInTranscript("Hecho, yo mando la propuesta hoy.", TRANSCRIPT).verified, m: verifyQuoteInTranscript("Hecho, yo mando la propuesta hoy.", TRANSCRIPT).method },
     { v: true, m: "exact" },
   );
-  assert.equal(verifyQuoteInTranscript("HECHO yo mando la PROPUESTA hoy", TRANSCRIPT).verified, true);
-  assert.equal(verifyQuoteInTranscript("Veamoslo la proxima semana no te prometo nada", TRANSCRIPT).verified, true);
-  assert.equal(verifyQuoteInTranscript("hecho yo mando la propuesta hoy mismo", TRANSCRIPT).verified, true);
+  assert.equal(verifyQuoteInTranscript("HECHO yo mando la PROPUESTA hoy", TRANSCRIPT).verified, false);
+  assert.equal(verifyQuoteInTranscript("Veamoslo la proxima semana no te prometo nada", TRANSCRIPT).verified, false);
+  assert.equal(verifyQuoteInTranscript("hecho yo mando la propuesta hoy mismo", TRANSCRIPT).verified, false);
 });
 
 test("6. citas alucinadas o vacías no verifican", () => {
@@ -396,8 +396,8 @@ test("23. adversarial: doble negación firme no se marca condicional", () => {
   assert.equal(classifyChileanCommitment("", "No hay nada pendiente, quedó listo").claim_status, "confirmed");
 });
 
-test("24. adversarial: cita parcialmente parafraseada verifica; una distinta no", () => {
-  assert.equal(verifyQuoteInTranscript("cerramos en 500 lucas el piloto de Accurate, dale", TRANSCRIPT).verified, true);
+test("24. adversarial: cita parcialmente parafraseada no verifica; una distinta no", () => {
+  assert.equal(verifyQuoteInTranscript("cerramos en 500 lucas el piloto de Accurate, dale", TRANSCRIPT).verified, false);
   assert.equal(verifyQuoteInTranscript("cerramos en 900 lucas el piloto de Tamango con descuento", TRANSCRIPT).verified, false);
 });
 
@@ -748,4 +748,26 @@ test("32. Unclassified (project_id NULL) cuenta held_back y applyUserCorrection 
   const confirmed = await resolveMeetingFinding(db, USER, "m1", after.findings[0].id, { action: "confirm", actorName: "gabriel", now: NOW });
   assert.equal(confirmed.ok, true);
   assert.equal(confirmed.finding.project_id, "imba");
+});
+
+test("literal evidence must originate in its own chunk and cannot skip negation or invent an owner", async () => {
+  const transcriptText = "No enviar la minuta.\nDani manda el enlace.\nLa Cata revisa el acta.";
+  const tasks = [
+    { title: "Enviar la minuta", owner: "Dani", source_quote: "enviar la minuta" },
+    { title: "Mandar el enlace", owner: "", source_quote: "Dani manda el enlace" },
+    { title: "Revisar el acta", owner: "Cata", source_quote: "La Cata revisa el acta" },
+  ];
+  let call = 0;
+  const result = await analyzeMeetingTranscript({
+    transcriptText, projects: [{ id: "accurate", name: "Accurate" }], verifyQuotes: true,
+    llmConfig: { apiKey: "test", maxChunkChars: 42, overlapChars: 0 },
+    fetchImpl: async () => Response.json({ choices: [{ message: { content: JSON.stringify({
+      segments: [seg({ tasks: call++ === 0 ? tasks : [] })],
+    }) } }] }),
+  });
+  const [negated, unknown, wrongChunk] = result.segments[0].tasks;
+  assert.equal(negated.claim_status, "conditional");
+  assert.equal(unknown.claim_status, "held_unverified");
+  assert.equal(wrongChunk.quote_verified, false);
+  assert.equal(wrongChunk.source_offset, -1);
 });

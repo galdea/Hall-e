@@ -231,8 +231,7 @@ export async function callOpenAICompatibleJSON({
     }),
   });
   if (!response.ok) {
-    const errBody = await response.text().catch(() => "");
-    const err = new Error(`llm_http_${response.status}: ${errBody.slice(0, 240)}`);
+    const err = new Error(`llm_http_${response.status}`);
     err.status = response.status;
     throw err;
   }
@@ -242,7 +241,7 @@ export async function callOpenAICompatibleJSON({
   return {
     data: extractJsonObject(content),
     usage: payload?.usage ?? null,
-    model: payload?.model ?? model,
+    model: payload?.model ?? null,
   };
 }
 
@@ -305,6 +304,7 @@ REGLAS CRÍTICAS:
    - "tasks": tareas concretas y priorizadas (con dueño, prioridad high/medium/low y "depends_on": lista de dependencias/bloqueadores si depende de otra tarea, persona o cliente). Incluye cita corta literal en source_quote.
 8. Si recibes REUNIONES AGENDADAS CERCANAS, evalúa si la llamada corresponde a alguna de ellas. REGLA ESTRICTA: la cercanía horaria por sí sola JAMÁS autoriza vincular una llamada (podría ser una llamada personal 1 minuto antes). Solo propón "matched_scheduled_meeting.dedup_key" cuando exista evidencia sustantiva verificable en el contenido (participantes/nombres reales, contexto del proyecto, tema específico o nombre de contacto/grupo coincidente).
 
+8. Respeta correcciones y negaciones. Conserva la condición completa en la cita. Si hay solapamiento o no sabes quién se responsabiliza, usa owner vacío. No deduzcas un compromiso de una posibilidad.
 ESQUEMA JSON EXACTO REQUERIDO:
 {
   "banter_ratio": 0.0,
@@ -360,6 +360,12 @@ export function mergeChunkAnalyses(
   { knownProjectIds = new Set(), isAdHocNoCalendar = false, nearbyMeetings = [], startedAt = null } = {}
 ) {
   const speakerMap = new Map();
+  // Preserve conflicting evidence across chunks for review. Legacy unstamped
+  // analyses keep their existing title-only deduplication.
+  const duplicate = (a, b, field) => a.source_offset === undefined && b.source_offset === undefined
+    ? tokenSimilarity(a[field], b[field]) >= 0.65
+    : a[field] === b[field] && a.source_offset === b.source_offset
+      && a.source_quote === b.source_quote && a.owner === b.owner && a.decided_by === b.decided_by;
   const segments = [];
   let banterSum = 0;
   let bestRawMeetingMatch = null;
@@ -423,6 +429,7 @@ export function mergeChunkAnalyses(
             due_date: t?.due_date && /^\d{4}-\d{2}-\d{2}$/.test(String(t.due_date)) ? String(t.due_date) : null,
             depends_on: dependsOn,
             status: dependsOn.length > 0 ? "blocked" : "open",
+            source_offset: t?.source_offset,
             source_quote: String(t?.source_quote ?? "").trim().slice(0, 280),
           };
         })
@@ -434,6 +441,7 @@ export function mergeChunkAnalyses(
           title: String(i?.title ?? "").trim(),
           notes: String(i?.notes ?? "").trim().slice(0, 400),
           status: validIdeaStatuses.has(i?.status) ? i.status : "idea",
+          source_offset: i?.source_offset,
           source_quote: String(i?.source_quote ?? "").trim().slice(0, 280),
         }))
         .filter(i => i.title.length >= 4);
@@ -443,6 +451,7 @@ export function mergeChunkAnalyses(
           decision: String(d?.decision ?? "").trim(),
           rationale: String(d?.rationale ?? "").trim(),
           decided_by: String(d?.decided_by ?? "").trim(),
+          source_offset: d?.source_offset,
           source_quote: String(d?.source_quote ?? "").trim().slice(0, 280),
         }))
         .filter(d => d.decision.length >= 4);
@@ -460,18 +469,18 @@ export function mergeChunkAnalyses(
         last.summary = [last.summary, String(rawSeg?.summary ?? "").trim()].filter(Boolean).join(" ");
         last.clean_excerpt_md = [last.clean_excerpt_md, String(rawSeg?.clean_excerpt ?? "").trim()].filter(Boolean).join("\n");
         for (const t of tasks) {
-          if (!last.tasks.some(existing => tokenSimilarity(existing.title, t.title) >= 0.65)) {
+          if (!last.tasks.some(existing => duplicate(existing, t, "title"))) {
             last.tasks.push(t);
           }
         }
         for (const d of decisions) {
-          if (!last.decisions.some(existing => tokenSimilarity(existing.decision, d.decision) >= 0.65)) {
+          if (!last.decisions.some(existing => duplicate(existing, d, "decision"))) {
             last.decisions.push(d);
           }
         }
         for (const idea of ideas) {
           if (!last.ideas) last.ideas = [];
-          if (!last.ideas.some(existing => tokenSimilarity(existing.title, idea.title) >= 0.65)) {
+          if (!last.ideas.some(existing => duplicate(existing, idea, "title"))) {
             last.ideas.push(idea);
           }
         }
@@ -570,6 +579,8 @@ export async function analyzeMeetingTranscript({
   const catalog = buildCatalogPromptContext(projects, people, activeProjectStates);
   const knownProjectIds = new Set(projects.map(p => p.id));
   const chunkResults = [];
+  const reportedModels = new Set();
+  let meteredChunks = 0;
   const totalUsage = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 };
 
   const nearbyMeetings = Array.isArray(meeting.nearbyMeetings) ? meeting.nearbyMeetings.slice(0, 5) : [];
@@ -612,7 +623,7 @@ export async function analyzeMeetingTranscript({
       chunk.text,
     ].filter(Boolean).join("\n");
 
-    const { data, usage } = await callOpenAICompatibleJSON({
+    const { data, usage, model } = await callOpenAICompatibleJSON({
       apiKey: llmConfig.apiKey,
       baseUrl: llmConfig.baseUrl ?? DEFAULT_MISTRAL_BASE_URL,
       model: llmConfig.model ?? DEFAULT_MISTRAL_MODEL,
@@ -622,11 +633,27 @@ export async function analyzeMeetingTranscript({
       maxTokens: llmConfig.maxTokens ?? 3000,
       fetchImpl,
     });
+    if (!Array.isArray(data?.segments)) throw new Error("invalid_analysis_schema");
+    if (typeof model === "string" && /^[a-zA-Z0-9._:/-]{1,100}$/.test(model) && model !== llmConfig.apiKey) {
+      reportedModels.add(model);
+    }
+    if (verifyQuotes) {
+      const chunkStart = String(transcriptText).indexOf(chunk.text, chunk.startOffset);
+      for (const seg of data.segments) {
+        if (!knownProjectIds.has(seg.project_id)) seg.project_id = null;
+        for (const item of [...(seg.tasks ?? []), ...(seg.decisions ?? []), ...(seg.ideas ?? [])]) {
+          const quote = String(item?.source_quote ?? "").trim();
+          const pos = quote ? chunk.text.indexOf(quote) : -1;
+          item.source_offset = pos < 0 || chunkStart < 0 ? -1 : chunkStart + pos;
+        }
+      }
+    }
     chunkResults.push(data);
-    if (usage) {
+    if (Number.isSafeInteger(usage?.prompt_tokens) && Number.isSafeInteger(usage?.completion_tokens)) {
+      meteredChunks++;
       totalUsage.prompt_tokens += Number(usage.prompt_tokens) || 0;
       totalUsage.completion_tokens += Number(usage.completion_tokens) || 0;
-      totalUsage.total_tokens += Number(usage.total_tokens) || 0;
+      totalUsage.total_tokens += Number(usage.total_tokens) || usage.prompt_tokens + usage.completion_tokens;
     }
   }
 
@@ -646,6 +673,8 @@ export async function analyzeMeetingTranscript({
   return {
     ...corrected,
     chunks_processed: chunks.length,
+    reported_models: [...reportedModels],
+    metered_chunks: meteredChunks,
     usage: totalUsage,
   };
 }
@@ -879,7 +908,7 @@ export function verifyQuoteInTranscript(quote, transcriptText) {
   if (q.length === 0 || t.length === 0) return { verified: false, method: "empty", score: 0 };
   if (String(transcriptText).includes(String(quote).trim())) return { verified: true, method: "exact", score: 1 };
   const qs = ` ${q.join(" ")} `;
-  if (` ${t.join(" ")} `.includes(qs)) return { verified: true, method: "normalized", score: 1 };
+  if (` ${t.join(" ")} `.includes(qs)) return { verified: false, method: "normalized", score: 1 };
   if (q.length < 3) return { verified: false, method: "fuzzy", score: 0 };
 
   const qset = new Set(q);
@@ -897,10 +926,11 @@ export function verifyQuoteInTranscript(quote, transcriptText) {
     if (i >= win) drop(t[i - win]);
     if (i >= win - 1 || i === t.length - 1) best = Math.max(best, counts.size / qset.size);
   }
-  return { verified: best >= 0.85, method: "fuzzy", score: Number(best.toFixed(3)) };
+  return { verified: false, method: "fuzzy", score: Number(best.toFixed(3)) };
 }
 
 const CONDITIONAL_PATTERNS = [
+  [/\bsi (?:la |el )?\w+ confirma\b|\bsi no\b|\bquedo en nada\b|\bno (?:lo )?(?:movai|mover|subir|desplegar)\b/, "conditional_or_cancelled"],
   [/\bveamoslo\b/, "veamoslo"],
   [/\bquedamos en (conversar|hablar|verlo|ver)\b/, "quedamos_en_conversar"],
   [/\bsi (sale|se da|nos da|nos sale|resulta|aprueban|aprueba|se aprueba|alcanza)\b/, "si_condicional"],
@@ -1010,13 +1040,28 @@ export function applyOntologyPostChecks(analysis, { transcriptText = null, activ
   const strict = typeof transcriptText === "string";
   for (const seg of analysis?.segments ?? []) {
     const stamp = (item, kind, textOf) => {
-      if (item.claim_status && item.quote_checked) return;
+      if (!strict && item.claim_status && item.quote_checked) return;
       const quote = String(item.source_quote ?? "").trim();
       const verification = strict ? verifyQuoteInTranscript(quote, transcriptText) : { verified: Boolean(item.quote_verified) };
+      if (strict) {
+        const offset = item.source_offset ?? transcriptText.indexOf(quote);
+        verification.verified &&= Number.isInteger(offset) && offset >= 0 && transcriptText.startsWith(quote, offset);
+        item.source_offset = verification.verified ? offset : -1;
+        item.quote_match = verification.method;
+      }
       item.quote_verified = verification.verified;
       item.quote_checked = true;
       if (strict && !verification.verified) { item.claim_status = "held_unverified"; return; }
-      if (kind !== "idea" && classifyChileanCommitment(textOf, quote).conditional) { item.claim_status = "conditional"; return; }
+      // A model can quote only the tail of a conditional or a negation.
+      const prefix = strict ? transcriptText.slice(Math.max(0, item.source_offset - 160), item.source_offset)
+        .split(/[.!?;\n]/u).at(-1) : "";
+      const qualified = /(?:^|\s)(?:no|nunca|jamas)\s*$/u.test(normalizeText(prefix))
+        || classifyChileanCommitment("", prefix).conditional;
+      if (kind !== "idea" && (qualified || classifyChileanCommitment(textOf, quote).conditional)) { item.claim_status = "conditional"; return; }
+      if (strict && kind === "task" && (!String(item.owner ?? "").trim() || /^(speaker[ _-]?\d+|spk_.+|unknown|desconocido)$/i.test(item.owner))) {
+        item.claim_status = "held_unverified";
+        return;
+      }
       if (kind === "decision" && seg.project_id) {
         const sup = detectSupersedesCandidate(item, activeDecisionsFor(activeProjectStates, seg.project_id));
         if (sup.supersedes) {
@@ -1061,7 +1106,8 @@ export async function persistMeetingAnalysis(db, userId, meetingId, analysis, {
   // Strict mode: post-checks requested (transcript given) or candidates already stamped upstream.
   const alreadyStamped = (analysis.segments ?? []).some(seg =>
     [...(seg.tasks ?? []), ...(seg.decisions ?? []), ...(seg.ideas ?? [])].some(i => i.claim_status));
-  const strict = caps.ok && (typeof transcriptText === "string" || alreadyStamped);
+  const strict = typeof transcriptText === "string" || alreadyStamped;
+  if (strict && !caps.ok) throw new Error("analysis_schema_unavailable");
   if (strict && typeof transcriptText === "string") {
     let states = activeProjectStates;
     if (!states) {
@@ -1109,6 +1155,17 @@ export async function persistMeetingAnalysis(db, userId, meetingId, analysis, {
     }
   }
 
+  // A repeated extraction must not undo a manual dismissal or confirmation.
+  const reviewed = new Set();
+  if (caps.findings) {
+    const { results } = await db.prepare(`
+      SELECT f.id FROM meeting_findings f WHERE f.user_id=? AND f.meeting_id=?
+      AND (f.claim_status='dismissed' OR EXISTS (
+        SELECT 1 FROM context_mutation_audit a WHERE a.user_id=f.user_id
+        AND a.entity_type='meeting_finding' AND a.entity_id=f.id AND a.actor_type='user'
+      ))`).bind(userId, meetingId).all();
+    for (const row of results ?? []) reviewed.add(row.id);
+  }
   const persistedTasks = [];
   const persistedDecisions = [];
   let findingsSaved = 0;
@@ -1120,7 +1177,7 @@ export async function persistMeetingAnalysis(db, userId, meetingId, analysis, {
     return Boolean(item.quote_verified) && HIGH_CONFIDENCE_ROUTING.has(seg.routing_status);
   };
   const addFinding = (seg, segId, kind, index, item, title, detail, promotedId) => {
-    if (!caps.findings) return;
+    if (!caps.findings || reviewed.has(`find_${meetingId}_${seg.ordinal}_${kind}_${index}`)) return;
     const status = CLAIM_STATUSES.includes(item.claim_status) ? item.claim_status : "confirmed";
     const { quote_checked: _qc, ...payload } = item;
     statements.push(
@@ -1199,12 +1256,18 @@ export async function persistMeetingAnalysis(db, userId, meetingId, analysis, {
     let findIndex = 0;
     for (const task of seg.tasks ?? []) {
       const fi = findIndex++;
+      if (reviewed.has(`find_${meetingId}_${seg.ordinal}_task_${fi}`)) continue;
       if (!promotable(task, effective)) {
         heldBack++;
         addFinding(effective, segId, "task", fi, task, task.title, (task.depends_on ?? []).join("; "), null);
         continue;
       }
-      const duplicate = existingTasks.find(et => tokenSimilarity(et.title, task.title) >= 0.65);
+      const duplicate = existingTasks.find(et => strict ? et.title === task.title : tokenSimilarity(et.title, task.title) >= 0.65);
+      if (strict && !duplicate && existingTasks.some(et => tokenSimilarity(et.title, task.title) >= 0.65)) {
+        heldBack++;
+        addFinding(effective, segId, "task", fi, { ...task, claim_status: "held_unverified" }, task.title, "possible_duplicate", null);
+        continue;
+      }
       if (duplicate) {
         addFinding(effective, segId, "task", fi, task, task.title, (task.depends_on ?? []).join("; "), duplicate.id);
         continue;
@@ -1246,6 +1309,7 @@ export async function persistMeetingAnalysis(db, userId, meetingId, analysis, {
     let decFind = 0;
     for (const dec of seg.decisions ?? []) {
       const fi = decFind++;
+      if (reviewed.has(`find_${meetingId}_${seg.ordinal}_decision_${fi}`)) continue;
       if (!promotable(dec, effective)) {
         heldBack++;
         addFinding(effective, segId, "decision", fi, dec, dec.decision, dec.rationale, null);
@@ -1279,7 +1343,8 @@ export async function persistMeetingAnalysis(db, userId, meetingId, analysis, {
     let ideaFind = 0;
     for (const idea of seg.ideas ?? []) {
       const fi = ideaFind++;
-      if (strict && (idea.claim_status === "held_unverified" || idea.claim_status === "supersedes_candidate")) {
+      if (reviewed.has(`find_${meetingId}_${seg.ordinal}_idea_${fi}`)) continue;
+      if (!promotable(idea, effective)) {
         heldBack++;
         addFinding(effective, segId, "idea", fi, idea, idea.title, idea.notes, null);
         continue;
