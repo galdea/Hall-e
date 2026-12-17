@@ -1084,11 +1084,16 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                     transcriptQuery = field.text.toString().trim(); transcriptLimit = 30; render()
                 }.showFor(cal)
         }
+        fun foldForSearch(value: String) = java.text.Normalizer
+            .normalize(value, java.text.Normalizer.Form.NFD)
+            .filterNot { it.category == CharCategory.NON_SPACING_MARK }
+            .lowercase()
+        val needle = foldForSearch(transcriptQuery)
         var total = 0
         for (item in meetings) {
             val title = item.getString("title")
             val project = AccountProject.read(item.optJSONObject("project"))?.name.orEmpty()
-            if (!title.contains(transcriptQuery, ignoreCase = true) && !project.contains(transcriptQuery, ignoreCase = true)) continue
+            if (needle.isNotEmpty() && !foldForSearch(title).contains(needle) && !foldForSearch(project).contains(needle)) continue
             val transcripts = recordings(item)
             for ((index, row) in transcripts.withIndex()) {
                 if (++total > transcriptLimit) continue

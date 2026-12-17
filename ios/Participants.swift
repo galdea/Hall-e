@@ -26,7 +26,11 @@ struct Participants: View {
                         report(tr("No se pudo guardar la lista.", "The list couldn't be saved."), isError: true)
                     }
                 } label: {
-                    Label(email, systemImage: selected.contains(email) ? "checkmark.square.fill" : "square")
+                    Label {
+                        Text(email)
+                    } icon: {
+                        SelectionCheckmarkIcon(isSelected: selected.contains(email), shape: .square)
+                    }
                         .frame(maxWidth: .infinity, alignment: .leading).frame(minHeight: 44)
                 }.accessibilityValue(selected.contains(email) ? tr("Seleccionado", "Selected") : tr("Sin seleccionar", "Not selected"))
             }

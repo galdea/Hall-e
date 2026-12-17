@@ -69,11 +69,17 @@ info['HALLEAccountOrigin'] = sys.argv[2]
 with open(sys.argv[1], 'wb') as f: plistlib.dump(info, f)
 PYCODE
 
+EXTRA_SWIFT_FLAGS=()
+if [[ "${IMBA_SYNTHETIC_QA:-0}" == "1" ]]; then
+  EXTRA_SWIFT_FLAGS+=(-D IMBA_SYNTHETIC_QA)
+fi
+
 xcrun --sdk "$SDK_NAME" swiftc \
   -sdk "$SDK_PATH" \
   -target "$TARGET" \
   -swift-version 5 \
   -parse-as-library \
+  ${EXTRA_SWIFT_FLAGS[@]+"${EXTRA_SWIFT_FLAGS[@]}"} \
   "${SWIFT_SOURCES[@]}" \
   -framework SwiftUI \
   -framework AVFoundation \

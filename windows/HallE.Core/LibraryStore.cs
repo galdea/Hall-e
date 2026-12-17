@@ -18,6 +18,10 @@ public sealed class LibraryStore
         Directory.CreateDirectory(Path.Combine(RootPath, "Meetings"));
     }
 
+    private static bool MatchesText(string text, string query) =>
+        CultureInfo.CurrentCulture.CompareInfo.IndexOf(text, query.Trim(),
+            CompareOptions.IgnoreCase | CompareOptions.IgnoreNonSpace) >= 0;
+
     public IReadOnlyList<MeetingRecord> ListMeetings(string? query = null)
     {
         lock (gate)
@@ -32,9 +36,9 @@ public sealed class LibraryStore
                 var meeting = ReadJson<MeetingRecord>(file);
                 if (meeting.Id != id) throw new InvalidDataException("A meeting has inconsistent metadata. Its files have been preserved.");
                 if (!string.IsNullOrWhiteSpace(query) &&
-                    !meeting.Title.Contains(query, StringComparison.CurrentCultureIgnoreCase) &&
-                    !GetNotes(id).Contains(query, StringComparison.CurrentCultureIgnoreCase) &&
-                    !GetTranscript(id).Contains(query, StringComparison.CurrentCultureIgnoreCase)) continue;
+                    !MatchesText(meeting.Title, query) &&
+                    !MatchesText(GetNotes(id), query) &&
+                    !MatchesText(GetTranscript(id), query)) continue;
                 meetings.Add(meeting);
             }
             return meetings.OrderByDescending(m => m.CreatedUtc).ToArray();

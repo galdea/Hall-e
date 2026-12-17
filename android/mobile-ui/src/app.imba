@@ -239,14 +239,12 @@ tag ic-name-field
 				<section.sheet role='dialog' aria-modal='true' aria-labelledby='name-title' @keydown.esc=close>
 					<div.sheet-handle aria-hidden='true'>
 					<header.sheet-header>
-						<h2#name-title> 'Nombre'
-						<button.icon-button type='button' aria-label='Cerrar' @click=close>
-							<ic-icon name='close'>
+						<h2#name-title> 'Nombre de la grabación'
+						<button.button.quiet type='button' @click=close> 'Listo'
 					<div.sheet-body>
 						<label.field.sheet-field>
-							<span.field-label> 'Nombre · opcional'
-							<input type='text' maxlength='160' enterkeyhint='done' placeholder='Ej. Reunión con cliente' bind=ui.title @input=model.titleChanged! @keydown.enter.prevent=close>
-					<button.button.primary.sheet-done type='button' @click=close> 'Listo'
+							<span.field-label> 'Opcional'
+							<input type='text' aria-labelledby='name-title' maxlength='160' enterkeyhint='done' placeholder='Ej. Reunión con cliente' bind=ui.title @input=model.titleChanged! @keydown.enter.prevent=close>
 
 # The language of the conversation, when this phone is the one transcribing.
 tag ic-language-field

@@ -75,8 +75,8 @@ struct Home: View {
                 .foregroundStyle(Color.inkSecondary)
         } else if paused {
             if let notice = audio.pauseNotice {
-                Text(notice + " " + tr("Lo grabado está guardado. Toca Reanudar para continuar.",
-                                       "What was recorded is saved. Tap Resume to continue."))
+                Text(notice + " " + tr("Lo grabado está guardado.",
+                                       "What was recorded is saved."))
                     .foregroundStyle(Color.inkSecondary)
             } else {
                 Text(tr("En pausa por una llamada u otra app. Lo grabado está guardado.",
@@ -133,12 +133,17 @@ struct Home: View {
                                 .padding(.horizontal, 18).frame(minHeight: 44)
                                 .background(Color.surface, in: Capsule())
                         }
+                    } else if recording {
+                        Label(folderLabel(audio.activeProject), systemImage: "folder")
+                            .lineLimit(1).frame(minHeight: 44)
+                            .foregroundStyle(Color.inkSecondary)
+                            .accessibilityHint(tr("Carpeta donde se guarda el audio", "Folder where the audio is saved"))
                     } else {
                         Button {
                             draft = project
                             editing = true
                         } label: {
-                            Label(folderLabel(recording ? audio.activeProject : project), systemImage: "folder")
+                            Label(folderLabel(project), systemImage: "folder")
                                 .lineLimit(1)
                                 .padding(.horizontal, 18).frame(minHeight: 44)
                                 .background(Color.surface, in: Capsule())
@@ -322,6 +327,9 @@ struct Home: View {
                 audio.consumeError()
             }
         } message: { Text(alertError ?? "") }
+        #if IMBA_SYNTHETIC_QA
+        .task { await SyntheticQA.runIfRequested(recorder: audio) }
+        #endif
     }
 }
 

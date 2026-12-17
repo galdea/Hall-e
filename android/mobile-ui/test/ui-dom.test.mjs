@@ -180,6 +180,10 @@ test('project picker, record control and accessibility', { skip, timeout: 120000
     await t.test('the name field and advanced on-device language control open their sheets', async () => {
       await page.open(server.url);
       await page.click('.chip-name');
+      assert.equal(await page.eval("document.querySelectorAll('.sheet button').length"), 1);
+      await page.click('.sheet button');
+      assert.equal(await sheetOpen(), false);
+      await page.click('.chip-name');
       assert.equal(await sheetOpen(), true);
       assert.equal(await page.eval('document.activeElement.tagName'), 'INPUT', 'the name field is focused');
       await page.key('Escape');

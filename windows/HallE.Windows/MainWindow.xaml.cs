@@ -311,6 +311,7 @@ public partial class MainWindow : Window
         var busy = meeting.Status is "recording" or "transcribing";
         PlayPauseButton.IsEnabled = audioExists && !busy;
         DeleteAudioButton.IsEnabled = audioExists && !busy;
+        TranscribeButton.Content = meeting.Status == "transcription-error" ? "Retry transcription" : "Transcribe";
         TranscribeButton.IsEnabled = audioExists && !busy && _transcriptionTask is null && _recordingMeeting is null;
 
         // No audio file: hide the whole player instead of showing a dead control.
@@ -1090,6 +1091,8 @@ public partial class MainWindow : Window
     private void SetTranscriptionUi(bool running)
     {
         TranscribeButton.IsEnabled = !running && _selectedMeeting is not null && _recordingMeeting is null && File.Exists(_library.GetAudioPath(_selectedMeeting.Id));
+        TranscribeButton.Visibility = running ? Visibility.Collapsed : Visibility.Visible;
+        CancelTranscriptionButton.Visibility = running ? Visibility.Visible : Visibility.Collapsed;
         CancelTranscriptionButton.IsEnabled = running;
         TranscriptionProviderComboBox.IsEnabled = !running;
         TranscriptionProgressBar.Visibility = running ? Visibility.Visible : Visibility.Collapsed;

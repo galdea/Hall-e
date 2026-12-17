@@ -25,6 +25,14 @@ public partial class MainWindow
             writer.Write(new byte[9600], 0, 9600);
         _library.UpdateMeeting(meeting.Id, fresh => fresh with { Status = "ready", DurationSeconds = 0.1 });
         const string notes = "Synthetic installation check. No microphone or cloud provider was used.";
+        if (CancelTranscriptionButton.Visibility != Visibility.Collapsed)
+            throw new InvalidOperationException("Idle transcription should not offer cancellation.");
+        SetTranscriptionUi(running: true);
+        if (CancelTranscriptionButton.Visibility != Visibility.Visible || TranscribeButton.Visibility != Visibility.Collapsed)
+            throw new InvalidOperationException("Only cancellation should be visible while transcribing.");
+        SetTranscriptionUi(running: false);
+        if (CancelTranscriptionButton.Visibility != Visibility.Collapsed || TranscribeButton.Visibility != Visibility.Visible)
+            throw new InvalidOperationException("Transcription action was not restored.");
         NotesTextBox.Text = notes;
         _library.SaveTranscript(meeting.Id, "Synthetic transcript for startup verification.");
         await RefreshMeetingsAsync(meeting.Id);

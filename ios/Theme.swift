@@ -178,3 +178,37 @@ struct MarkdownText: View {
         return Text(attributed)
     }
 }
+
+struct SelectionCheckmarkIcon: View {
+    enum Shape {
+        case square
+        case circle
+
+        func symbolName(isSelected: Bool) -> String {
+            switch self {
+            case .square:
+                return isSelected ? "checkmark.square.fill" : "square"
+            case .circle:
+                return isSelected ? "checkmark.circle.fill" : "circle"
+            }
+        }
+    }
+
+    let isSelected: Bool
+    var shape: Shape = .circle
+    var selectedColor: Color = .accentColor
+    var unselectedColor: Color = .secondary
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        ZStack {
+            Image(systemName: shape.symbolName(isSelected: isSelected))
+                .id(isSelected)
+                .foregroundStyle(isSelected ? selectedColor : unselectedColor)
+                .transition(reduceMotion ? .identity : .opacity.combined(with: .scale(scale: 0.85)))
+        }
+        .animation(reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.75), value: isSelected)
+        .accessibilityHidden(true)
+    }
+}

@@ -463,8 +463,7 @@ struct AccountView: View {
                                 let selected = localProtection.isSelected(calendar.id)
                                 Button { Task { await localProtection.toggleCalendar(calendar.id) } } label: {
                                     HStack {
-                                        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                                            .foregroundStyle(selected ? Color.accentColor : Color.secondary)
+                                        SelectionCheckmarkIcon(isSelected: selected)
                                         Text(calendar.label).foregroundStyle(.primary)
                                         Spacer()
                                     }

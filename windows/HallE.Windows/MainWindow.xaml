@@ -276,14 +276,14 @@
                                 </Grid.ColumnDefinitions>
                                 <ComboBox x:Name="TranscriptionProviderComboBox" Width="155" Margin="0,0,8,0"
                                           AutomationProperties.Name="Transcription provider" />
-                                <Button x:Name="TranscribeButton" Grid.Column="1" Content="Transcribe / retry" Click="TranscribeButton_Click"
-                                        AutomationProperties.Name="Start or retry transcription" />
+                                <Button x:Name="TranscribeButton" Grid.Column="1" Content="Transcribe" Click="TranscribeButton_Click"
+                                        AutomationProperties.Name="{Binding Content, RelativeSource={RelativeSource Self}}" />
                                 <StackPanel Grid.Column="2" Margin="12,0" VerticalAlignment="Center">
                                     <TextBlock x:Name="TranscriptionProgressTextBlock" Text="" Foreground="{DynamicResource MutedTextBrush}" FontSize="12" />
                                     <ProgressBar x:Name="TranscriptionProgressBar" Margin="0,5,0,0" Visibility="Collapsed" IsIndeterminate="True"
                                                  AutomationProperties.Name="Transcription progress" />
                                 </StackPanel>
-                                <Button x:Name="CancelTranscriptionButton" Grid.Column="3" Content="Cancel" Style="{StaticResource SecondaryButton}" IsEnabled="False"
+                                <Button x:Name="CancelTranscriptionButton" Grid.Column="1" Visibility="Collapsed" Content="Cancel" Style="{StaticResource SecondaryButton}" IsEnabled="False"
                                         Click="CancelTranscriptionButton_Click" AutomationProperties.Name="Cancel transcription" />
                             </Grid>
 
