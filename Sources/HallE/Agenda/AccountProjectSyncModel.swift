@@ -43,6 +43,10 @@ extension AccountAgendaModel {
         projectSyncState.pairs.filter(\.holdsLocalName).sorted { $0.localSlug < $1.localSlug }
     }
 
+    var undoableAdoptions: [ProjectSyncReceiptEntry] {
+        projectReceipts.filter { $0.outcome == .adoptedExisting && $0.revertedAt == nil }
+    }
+
     var projectReceipts: [ProjectSyncReceiptEntry] {
         guard let receipts, let partition else { return [] }
         return receipts.load(partition: partition)

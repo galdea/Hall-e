@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 @testable import HallE
 
@@ -611,6 +612,11 @@ struct ProjectSyncTests {
         #expect(service.rows.contains { $0.id == derived && $0.name == "Cantera" })
         #expect(fixture.model.projectSyncStatus == .synced(fixture.model.projectSyncState.syncedAt
             .map { Date(timeIntervalSince1970: $0) }))
+        // Exercise the actual signed-in SwiftUI view, including a real undo receipt.
+        #expect(fixture.model.undoableAdoptions.map(\.accountId) == [remote.id])
+        let view = NSHostingView(rootView: ProjectSyncStatusView(model: fixture.model, onRefresh: {}))
+        let width = view.fittingSize.width
+        #expect(width > 0 && width <= 32)
         // The receipt names both identifiers for every project the first run touched.
         let receipt = fixture.model.projectReceipts
         #expect(Set(receipt.map(\.outcome)) == [.adoptedExisting, .createdLocally, .createdOnService])

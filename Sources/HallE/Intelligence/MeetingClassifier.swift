@@ -41,7 +41,7 @@ struct MeetingClassifier {
 
     /// Classify a WhatsApp-call transcript by its content (no calendar event / pin).
     func classifyTranscript(text: String) -> MeetingClassificationResult {
-        classifyInput(ClassificationInput(title: "WhatsApp call", description: text))
+        classifyInput(ClassificationInput(title: "", description: text))
     }
 
     /// Deterministic rules + thresholds over a classification input.

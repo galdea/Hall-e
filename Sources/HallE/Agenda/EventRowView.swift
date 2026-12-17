@@ -216,11 +216,19 @@ struct EventRowView: View {
     @ViewBuilder private var metaRow: some View {
         let parts = metaParts
         let location = shownLocation
-        if !parts.isEmpty || !location.isEmpty {
+        let session = appState.recordingsByEvent[event.dedupKey]
+        let isWhatsAppOrigin = !event.dedupKey.hasPrefix("local:")
+            && (session?.sourceKind == .whatsAppCall || session?.callIdentityKey?.hasPrefix("whatsapp:") == true)
+        if !parts.isEmpty || !location.isEmpty || isWhatsAppOrigin {
             HStack(spacing: 4) {
                 if !parts.isEmpty { Text(parts.joined(separator: " · ")) }
-                if !location.isEmpty {
+                if isWhatsAppOrigin {
                     if !parts.isEmpty { Text("·") }
+                    Label("WhatsApp", systemImage: "phone.fill")
+                        .labelStyle(.titleAndIcon)
+                }
+                if !location.isEmpty {
+                    if !parts.isEmpty || isWhatsAppOrigin { Text("·") }
                     Image(systemName: "mappin.and.ellipse").imageScale(.small).accessibilityHidden(true)
                     Text(location)
                 }
@@ -310,15 +318,6 @@ struct EventRowView: View {
                 // that did nothing at all.
                 Button(L10n.text("meeting.startRecording")) { Features.current.startRecording(for: event) }
                     .disabled(recorder.isRecording)
-                if MeetingAudioPresentation.offersMacAudio {
-                    // The choice the removed alert used to ask every time,
-                    // kept as one explicit item for in-person meetings.
-                    Button(MeetingAudioPresentation.recordMicrophoneOnly) {
-                        guard !DebugFixtures.isActive else { return }
-                        RecordingCoordinator.startRecording(for: event, microphoneOnly: true)
-                    }
-                    .disabled(recorder.isRecording)
-                }
             } label: { Image(systemName: "ellipsis.circle").foregroundStyle(Grafito.muted) }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                 .accessibilityLabel(PublicUICopy.text("Meeting actions", "Acciones de la reunión"))

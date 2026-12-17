@@ -196,4 +196,33 @@ struct AudioReattachAndMixdownTests {
             Issue.record("Expected suspectedTranscriptionFailure after 7s speech across re-attach, got \(verdict)")
         }
     }
+
+    @Test func mixdownCombinesMonoMicAndStereoSystemCleanlyAndSupportsFallbackPCM() async throws {
+        let root = try makeTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        var session = RecordingSession(event: makeEvent(title: "WhatsApp call"), notePath: nil, sourceKind: .whatsAppCall, startedAt: t0)
+        session.micStartedAt = t0
+        session.systemAudioFileName = "system.m4a"
+        session.systemAudioStartedAt = t0.addingTimeInterval(0.3)
+        let folder = session.folderURL(in: root)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+
+        try writeToneM4A(to: folder.appendingPathComponent("mic.m4a"), durationSeconds: 1.0, frequency: 440, channels: 1)
+        try writeToneM4A(to: folder.appendingPathComponent("system.m4a"), durationSeconds: 0.8, frequency: 330, channels: 2)
+
+        // Ensure autoreleasepool cannot cause LoadedSegment's parent AVURLAsset to drop.
+        let outcome = await RecordingMixdownService.makePlaybackMix(for: session, in: root)
+        #expect(outcome == .mixed("playback.m4a"))
+        #expect(SystemAudioFileWriter.hasDecodableFrames(at: folder.appendingPathComponent("playback.m4a")))
+
+        let fallbackURL = folder.appendingPathComponent("fallback.m4a")
+        let fallbackOK = await RecordingMixdownService.makeFallbackPlaybackMix(for: session, in: root, to: fallbackURL)
+        #expect(fallbackOK)
+        #expect(SystemAudioFileWriter.hasDecodableFrames(at: fallbackURL))
+        let asset = AVURLAsset(url: fallbackURL)
+        let duration = CMTimeGetSeconds(try await asset.load(.duration))
+        #expect(duration >= 0.9)
+    }
 }

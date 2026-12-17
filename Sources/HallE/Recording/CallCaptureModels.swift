@@ -154,6 +154,29 @@ enum CallEventMatcher {
     }
 }
 
+/// Finds nearby scheduled calendar events for calls without a calendar URL (e.g., WhatsApp).
+/// Used only to offer a pre-recording suggestion or supply context candidates to ImbaBrain —
+/// time proximity alone never silently merges or links a call.
+enum CalendarProximityMatcher {
+    static func candidates(
+        in events: [UnifiedEvent],
+        at date: Date,
+        beforeWindow: TimeInterval = 15 * 60,
+        afterWindow: TimeInterval = 10 * 60
+    ) -> [UnifiedEvent] {
+        events.filter { event in
+            guard !event.dedupKey.hasPrefix("local:"),
+                  !event.isAllDay,
+                  event.status != "cancelled",
+                  event.effectiveResponse != "declined" else { return false }
+            let windowStart = event.startTs.addingTimeInterval(-beforeWindow)
+            let windowEnd = max(event.endTs, event.startTs).addingTimeInterval(afterWindow)
+            return date >= windowStart && date <= windowEnd
+        }
+        .sorted { abs($0.startTs.timeIntervalSince(date)) < abs($1.startTs.timeIntervalSince(date)) }
+    }
+}
+
 /// Keeps URL changes, repeated extension messages, and a dismissed prompt from
 /// producing a stack of dialogs for the same tab/call.
 final class CallPromptDebouncer {
@@ -188,6 +211,7 @@ struct LocalCaptureEvent: Codable, Identifiable, Hashable, FetchableRecord, Pers
     var endTs: Date
     var notePath: String?
     var createdAt: Date
+    var mergedIntoDedupKey: String? = nil
 
     static let databaseTableName = "local_capture_event"
     enum Columns {
@@ -337,6 +361,14 @@ actor LocalCaptureEventStore {
         try? await AppDatabase.shared.dbQueue.write { db in
             guard var event = try LocalCaptureEvent.fetchOne(db, key: id) else { return }
             event.notePath = notePath
+            try event.update(db)
+        }
+    }
+
+    func setMergedInto(id: String, targetDedupKey: String?, database: AppDatabase = .shared) async {
+        try? await database.dbQueue.write { db in
+            guard var event = try LocalCaptureEvent.fetchOne(db, key: id) else { return }
+            event.mergedIntoDedupKey = targetDedupKey
             try event.update(db)
         }
     }

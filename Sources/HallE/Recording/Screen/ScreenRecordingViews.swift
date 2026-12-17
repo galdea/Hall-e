@@ -193,18 +193,9 @@ enum ScreenRecordingCopy {
                           "Grabar pantalla en calidad \(ScreenClipQuality.default.displayName)")
     }
 
-    /// The visible label of the pull-down beside the record button. A verb,
-    /// because every item in it starts recording: as "Quality" it read as a
-    /// setting, and picking a setting began a capture. The items complete the
-    /// sentence — "Record in… · High definition · about 60 MB per minute".
-    static var recordIn: String { PublicUICopy.text("Record in…", "Grabar en…") }
-
-    /// The menu beside it. It is a separate control, so it needs its own
-    /// label — the owner's bug was a single control that looked like one button
-    /// and behaved like a menu.
-    static var qualityMenuAccessibilityLabel: String {
-        PublicUICopy.text("Record the screen in the quality you choose",
-                          "Grabar la pantalla en la calidad que elijas")
+    static var recordHD: String {
+        let size = Int(ScreenClipQuality.highDefinition.settings.estimatedMegabytesPerMinute.rounded())
+        return PublicUICopy.text("Record screen in HD · about \(size) MB/min", "Grabar pantalla en HD · unos \(size) MB/min")
     }
 
     static func elapsedAccessibilityLabel(_ seconds: TimeInterval) -> String {
@@ -823,7 +814,6 @@ struct ScreenRecordingControl: View {
         case .start, .blocked:
             HStack(spacing: 8) {
                 recordButton
-                qualityMenu
                 Spacer(minLength: 6)
                 if model.affordance == .start {
                     Text(ScreenRecordingCopy.neverUploaded)
@@ -833,16 +823,6 @@ struct ScreenRecordingControl: View {
         }
     }
 
-    /// A plain `Button`, on purpose. This used to be
-    /// `Menu(…, primaryAction:)` with `.menuStyle(.button)`: a split button,
-    /// and `docs/design/mac-ux/evidence/before/screen-control-start-light-en.png`
-    /// shows that it did render as one — so the owner's report (pressed Record
-    /// screen, was asked a quality, recorded nothing) is a press that landed on
-    /// its disclosure half, not a style that degraded. A `Button` cannot take
-    /// that press at all. Going back to a native split control is an owner
-    /// question in `docs/design/mac-ux/notes/slice2-calendar.md`; ADR 0011 D4
-    /// is unchanged either way: this records Light every time and nothing is
-    /// ever written back.
     private var recordButton: some View {
         Button { Task { await center.start(quality: .default) } } label: {
             Label(ScreenRecordingCopy.record, systemImage: "rectangle.on.rectangle")
@@ -852,35 +832,19 @@ struct ScreenRecordingControl: View {
         .controlSize(.small)
         .fixedSize()
         .disabled(model.affordance == .blocked)
-        .help(ScreenRecordingCopy.qualityChoice(.default))
-        // The visible label is two words; VoiceOver gets the whole decision,
-        // including which quality pressing it records in.
+        .help(ScreenRecordingCopy.qualityChoice(.default) + PublicUICopy.text(" · Right-click for HD", " · Clic secundario para HD"))
         .accessibilityLabel(ScreenRecordingCopy.recordAccessibilityLabel)
+        .contextMenu {
+            if model.affordance == .start {
+                Button(ScreenRecordingCopy.recordHD, action: recordHD)
+            }
+        }
+        .accessibilityAction(named: Text(ScreenRecordingCopy.recordHD)) { recordHD() }
     }
 
-    /// The other quality, one step further in — a separate control so the
-    /// record action never opens a menu, and a *labelled* one: it was a bare
-    /// chevron, which read as part of the button beside it. Its label is a
-    /// verb ("Record in…"), since each item starts the capture flow. A
-    /// standard pull-down button, same size as its neighbour. Rebuilt from
-    /// `allCases` on every open and never written back (ADR 0011 D4).
-    private var qualityMenu: some View {
-        Menu {
-            ForEach(ScreenClipQuality.allCases, id: \.self) { quality in
-                Button(ScreenRecordingCopy.qualityChoice(quality)) {
-                    Task { await center.start(quality: quality) }
-                }
-            }
-        } label: {
-            Text(ScreenRecordingCopy.recordIn)
-                .foregroundStyle(model.affordance == .blocked ? Grafito.secondaryMuted : Grafito.text)
-        }
-        .menuStyle(.button)
-        .controlSize(.small)
-        .fixedSize()
-        .disabled(model.affordance == .blocked)
-        .help(ScreenRecordingCopy.qualityMenuAccessibilityLabel)
-        .accessibilityLabel(ScreenRecordingCopy.qualityMenuAccessibilityLabel)
+    private func recordHD() {
+        guard model.affordance == .start else { return }
+        Task { await center.start(quality: .highDefinition) }
     }
 
     /// The one control that turns "nothing was recorded" into something the

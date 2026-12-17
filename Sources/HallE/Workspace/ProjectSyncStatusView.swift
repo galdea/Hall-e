@@ -1,5 +1,14 @@
 import SwiftUI
 
+extension ProjectSyncStatus {
+    var needsDecision: Bool {
+        switch self {
+        case .needsReconciliation, .needsAttention: true
+        case .off, .pending, .synced: false
+        }
+    }
+}
+
 /// The visible state of project synchronisation in the Projects area (ADR 0009 section 3). It
 /// renders nothing at all without a connected account on a service that offers the registry, so
 /// the Mac looks exactly as it did before when no account is involved.
@@ -15,14 +24,26 @@ struct ProjectSyncStatusView: View {
     var body: some View {
         let status = model.projectSyncStatus
         if status != .off {
-            HStack(spacing: 6) {
-                Image(systemName: symbol(status)).foregroundStyle(tone(status))
-                Text(summary(status)).font(.caption).foregroundStyle(.secondary)
-                Button(buttonTitle(status)) { showingDetail = true }
-                    .font(.caption)
-                    .buttonStyle(.link)
+            let description = summary(status)
+            Group {
+                if status.needsDecision {
+                    Button { showingDetail = true } label: {
+                        Image(systemName: symbol(status)).foregroundStyle(tone(status))
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel(status == .needsReconciliation
+                        ? Self.label("Sync projects", "Sincronizar proyectos")
+                        : Self.label("Review project issues", "Revisar problemas de proyectos"))
+                    .accessibilityValue(description)
+                } else {
+                    Image(systemName: symbol(status)).foregroundStyle(tone(status))
+                        .accessibilityLabel(description)
+                }
             }
-            .help(model.projectMessage)
+            .help(description)
+            .onChange(of: status.needsDecision) { _, needed in
+                if !needed { showingDetail = false }
+            }
             .sheet(isPresented: $showingDetail) {
                 ProjectSyncDetailView(model: model, onRefresh: onRefresh) { showingDetail = false }
             }
@@ -62,11 +83,6 @@ struct ProjectSyncStatusView: View {
                        + CalendarFormat.time($0, locale: AppLanguageStore.shared.locale) }
                 ?? Self.label("Projects synced", "Proyectos sincronizados")
         }
-    }
-
-    private func buttonTitle(_ status: ProjectSyncStatus) -> String {
-        if case .needsReconciliation = status { return Self.label("Sync projects…", "Sincronizar proyectos…") }
-        return Self.label("Details…", "Detalles…")
     }
 }
 
@@ -128,7 +144,7 @@ struct ProjectSyncDetailView: View {
                     }
                 }
             }
-            let adoptions = model.projectReceipts.filter { $0.outcome == .adoptedExisting && $0.revertedAt == nil }
+            let adoptions = model.undoableAdoptions
             if !adoptions.isEmpty {
                 section(Self.label("Adopted from your account", "Adoptados desde tu cuenta")) {
                     ForEach(adoptions) { entry in
@@ -151,10 +167,6 @@ struct ProjectSyncDetailView: View {
                             .font(.callout)
                     }
                 }
-            }
-            if plan.isEmpty && model.projectConflicts.isEmpty && held.isEmpty {
-                Text(Self.label("Everything matches your account.", "Todo coincide con tu cuenta."))
-                    .font(.callout).foregroundStyle(.secondary)
             }
             if !feedback.isEmpty { Text(feedback).font(.caption).foregroundStyle(.red) }
             HStack {

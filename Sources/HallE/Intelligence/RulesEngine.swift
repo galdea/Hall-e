@@ -27,6 +27,37 @@ struct ClassificationInput {
     }
 }
 
+/// Titles emitted automatically by call capture / quick recording that carry
+/// zero lexical signal about which project was discussed.
+enum GenericCallTitles {
+    private static let exactFolded: Set<String> = [
+        "whatsapp call",
+        "llamada de whatsapp",
+        "zoom call",
+        "llamada de zoom",
+        "google meet call",
+        "teams call",
+        "facetime call",
+        "phone call",
+        "llamada telefonica",
+        "ad hoc recording",
+        "grabacion",
+        "recording",
+    ]
+
+    static func isGeneric(_ title: String) -> Bool {
+        let folded = TextNormalizer.fold(title).trimmingCharacters(in: .whitespacesAndNewlines)
+        if folded.isEmpty { return true }
+        if exactFolded.contains(folded) { return true }
+        if (folded.hasPrefix("recording ") || folded.hasPrefix("grabacion ") || folded.hasPrefix("llamada ")),
+           folded.count <= 48,
+           folded.contains(where: \.isNumber) {
+            return true
+        }
+        return false
+    }
+}
+
 /// Deterministic, layered keyword scorer. Per project, matched signals combine
 /// via noisy-OR (score = 1 − Π(1 − wᵢ)); highest score wins subject to threshold
 /// and tie-break policy.
@@ -67,6 +98,7 @@ enum RulesEngine {
             }
         }
 
+        let titleForMatching = GenericCallTitles.isGeneric(input.title) ? "" : input.title
         let emails = input.attendeeEmails.map { TextNormalizer.fold($0) }
             + (input.organizerEmail.map { [TextNormalizer.fold($0)] } ?? [])
 
@@ -91,7 +123,7 @@ enum RulesEngine {
                         best = W.attendeeDomain; why = "attendee domain \(alias.text)"
                     }
                 default:
-                    if TextNormalizer.containsPhrase(input.title, alias.text) {
+                    if !titleForMatching.isEmpty, TextNormalizer.containsPhrase(titleForMatching, alias.text) {
                         let w = alias.kind == .projectName ? W.projectNameInTitle : W.aliasInTitle
                         if w > best { best = w; why = "title: \(alias.text)" }
                     }

@@ -188,7 +188,6 @@ struct RecordingQuickStartTests {
             #expect(!rendered(language) { StatusMenuCopy.startRecording }.contains("…"))
             #expect(!rendered(language) { PopoverQuickActionCopy.startRecording }.contains("…"))
             #expect(rendered(language) { StatusMenuCopy.recordingOptions }.hasSuffix("…"))
-            #expect(rendered(language) { PopoverQuickActionCopy.recordingOptions }.hasSuffix("…"))
         }
         #expect(rendered("en") { StatusMenuCopy.recordingOptions }
                 != rendered("es") { StatusMenuCopy.recordingOptions })
@@ -199,7 +198,6 @@ struct RecordingQuickStartTests {
     @Test func thePopoverAndTheStatusMenuAgreeOnTheNewLabels() {
         rendered("es") {
             #expect(PopoverQuickActionCopy.startRecording == StatusMenuCopy.startRecording)
-            #expect(PopoverQuickActionCopy.recordingOptions == StatusMenuCopy.recordingOptions)
         }
     }
 

@@ -1,5 +1,10 @@
 import SwiftUI
 
+enum AccountAgendaTask: Hashable, Identifiable {
+    case meeting(String), create(Date), copy, pending
+    var id: Self { self }
+}
+
 @MainActor
 struct AccountAgendaView: View {
     @State private var model = AccountAgendaModel.shared
@@ -7,11 +12,10 @@ struct AccountAgendaView: View {
     let localDecisions: LocalProjectDecisions
     let localProjects: [Project]
     let localRecordings: [String: RecordingSession]
-    var focusedID: String? = nil
+    let task: AccountAgendaTask
     @Environment(\.dismiss) private var dismiss
     @State private var editing: AccountMeeting?
     @State private var deleting: AccountMeeting?
-    @State private var choosingOccurrence = false
     @State private var feedback = ""
     @State private var discarding: RecordingDiscard?
 
@@ -26,66 +30,64 @@ struct AccountAgendaView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text(label("Private account calendar", "Calendario privado de la cuenta")).font(.title2.bold())
-                Spacer()
-                Button(label("Close", "Cerrar")) { dismiss() }.keyboardShortcut(.cancelAction)
-            }
-            Divider()
-            if model.account != nil {
-                HStack {
-                    Text(model.ownerLabel).font(.headline).textSelection(.enabled)
-                    Spacer()
-                    Button(label("Account settings", "Ajustes de la cuenta")) {
-                        dismiss()
-                        SettingsWindowController.shared.show(section: .account)
-                    }
+            Text(model.ownerLabel).font(.headline).textSelection(.enabled)
+            switch task {
+            case .create(let start):
+                AccountMeetingEditor(meeting: .draft(start: start), projects: model.cache.visible.compactMap(\.project)) { updated in
+                    try model.enqueue(updated)
+                    refresh()
+                }
+            case .copy:
+                localCalendarPicker
+            case .pending, .meeting:
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        if task == .pending {
+                            ForEach(model.cache.pending.filter { !$0.conflict }) { change in
+                                Text(change.meeting.title)
+                            }
+                        }
+                        ForEach(model.cache.pending.filter(\.conflict)) { change in
+                            conflictBanner(change, model.conflict(for: change))
+                        }
+                        if case .meeting(let id) = task {
+                            if let meeting = model.cache.visible.first(where: { $0.id == id }) {
+                                meetingRow(meeting)
+                            } else if !model.busy {
+                                Text(label("Meeting unavailable", "Reunión no disponible"))
+                            }
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
                 }
                 HStack {
-                    Button(label("New meeting", "Nueva reunión"), systemImage: "plus") { editing = .draft() }
-                    Button(label("Copy a local meeting…", "Copiar una reunión local…")) { choosingOccurrence = true }
-                    Spacer()
-                    Button(label("Sync", "Sincronizar"), systemImage: "arrow.clockwise") {
-                        Task { await model.run { try await model.synchronize() } }
-                    }.disabled(model.busy)
-                }.disabled(!model.canEdit)
-                if !model.cache.pending.isEmpty {
-                    Text(label("Changes on this Mac", "Cambios en este Mac") + ": \(model.cache.pending.count)")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                ScrollViewReader { reader in
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 12) {
-                            ForEach(model.cache.pending.filter(\.conflict)) { change in
-                                conflictBanner(change, model.conflict(for: change))
-                            }
-                            if model.cache.visible.isEmpty {
-                                Text(label("No meetings in this account calendar.", "No hay reuniones en el calendario de esta cuenta."))
-                                    .foregroundStyle(.secondary)
-                            }
-                            ForEach(model.cache.visible) { meeting in
-                                meetingRow(meeting).id(meeting.id)
-                                Divider()
-                            }
-                        }.frame(maxWidth: .infinity, alignment: .leading)
+                    if !model.cache.pending.isEmpty {
+                        Button(label("Retry sync", "Reintentar sincronización")) { refresh() }
+                            .disabled(model.busy || !model.canEdit)
                     }
-                    .onAppear { if let focusedID { reader.scrollTo(focusedID, anchor: .top) } }
+                    Spacer()
+                    Button(label("Close", "Cerrar")) { dismiss() }.keyboardShortcut(.cancelAction)
                 }
+                if model.busy { ProgressView().controlSize(.small) }
+                if !model.message.isEmpty { Text(model.message).font(.callout).textSelection(.enabled) }
+                if !feedback.isEmpty { Text(feedback).font(.callout).foregroundStyle(.red) }
             }
-            if model.busy { ProgressView().controlSize(.small) }
-            if !model.message.isEmpty { Text(model.message).font(.callout).textSelection(.enabled) }
-            if !feedback.isEmpty { Text(feedback).font(.callout).foregroundStyle(.red) }
         }
         .padding(20)
-        .frame(minWidth: 640, minHeight: 500)
-        .task { await model.run { try await model.synchronize() } }
-        .onChange(of: model.account) { _, new in
+        .frame(minWidth: 640, minHeight: 420)
+        .task {
+            switch task {
+            case .meeting, .pending: await model.run { try await model.synchronize() }
+            case .create, .copy: break
+            }
+        }
+        .onChange(of: model.cache.pending.isEmpty) { _, empty in
+            if task == .pending && empty { dismiss() }
+        }
+        .onChange(of: model.account) { _, _ in
             editing = nil
             deleting = nil
             discarding = nil
-            choosingOccurrence = false
-            feedback = ""
-            if new == nil { dismiss() }
+            dismiss()
         }
         .sheet(item: $editing) { meeting in
             AccountMeetingEditor(meeting: meeting, projects: model.cache.visible.compactMap(\.project)) { updated in
@@ -93,7 +95,6 @@ struct AccountAgendaView: View {
                 refresh()
             }
         }
-        .sheet(isPresented: $choosingOccurrence) { localCalendarPicker }
         .alert(label("Delete this account meeting?", "¿Eliminar esta reunión de la cuenta?"),
                isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { meeting in
             Button(label("Delete from account", "Eliminar de la cuenta"), role: .destructive) {
@@ -148,7 +149,7 @@ struct AccountAgendaView: View {
                 }
             }
             if !feedback.isEmpty { Text(feedback).foregroundStyle(.red) }
-            Button(label("Close", "Cerrar")) { choosingOccurrence = false }
+            Button(label("Close", "Cerrar")) { dismiss() }
         }.padding().frame(minWidth: 520, minHeight: 330)
     }
 
@@ -343,7 +344,7 @@ struct AccountAgendaView: View {
     private func copyOccurrence(_ event: UnifiedEvent, project: AccountProject?, into account: AccountConnection) {
         local {
             try model.importOccurrence(event, project: project, into: account)
-            choosingOccurrence = false
+            dismiss()
             refresh()
         }
     }

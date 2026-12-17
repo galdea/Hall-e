@@ -20,7 +20,7 @@ enum StatusMenuCopy {
     static var startRecording: String { PublicUICopy.text("Start recording", "Iniciar grabación") }
     /// The old behaviour, kept and labelled honestly.
     static var recordingOptions: String {
-        PublicUICopy.text("Recording options…", "Opciones de grabación…")
+        PublicUICopy.text("Choose audio source…", "Elegir fuente de audio…")
     }
     static var recordWhatsAppCall: String {
         PublicUICopy.text("Record WhatsApp call…", "Grabar llamada de WhatsApp…")
@@ -47,21 +47,7 @@ enum PopoverQuickActionCopy {
     /// Same wording as the status menu's, on purpose: the two surfaces name the
     /// same action and must not drift into two Spanish wordings for one thing.
     static var startRecording: String { StatusMenuCopy.startRecording }
-    static var recordingOptions: String { StatusMenuCopy.recordingOptions }
-    /// Records the meeting the popover is showing, through the calendar path:
-    /// its consent + audio-source alert comes first, which is why this one is
-    /// not "Start recording".
     static var recordMeeting: String { PublicUICopy.text("Record meeting", "Grabar reunión") }
-    /// The labelled menu that holds the ad-hoc recording while a meeting has
-    /// the prominent button.
-    static var otherRecording: String { PublicUICopy.text("Other recording", "Otra grabación") }
-    static var recordWithoutMeeting: String {
-        PublicUICopy.text("Record without a meeting", "Grabar sin reunión")
-    }
-    /// The short label of the button beside Start recording; it opens the New
-    /// Recording window, hence the ellipsis.
-    static var options: String { PublicUICopy.text("Options…", "Opciones…") }
-    /// The gear in the popover's header: Settings, Account calendar, Quit.
     static var moreMenu: String { PublicUICopy.text("Settings and more", "Ajustes y más") }
 }
 

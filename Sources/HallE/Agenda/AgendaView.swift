@@ -51,6 +51,28 @@ struct AgendaView: View {
                 }
             }
         }
+        .contextMenu {
+            let account = AccountAgendaModel.shared
+            if account.canEdit {
+                Button(PublicUICopy.text("New meeting in my account…", "Nueva reunión en mi cuenta…")) {
+                    let now = Date.now
+                    let start = Calendar.current.date(bySettingHour: Calendar.current.component(.hour, from: now),
+                        minute: Calendar.current.component(.minute, from: now), second: 0, of: day ?? now)
+                    WorkspaceWindowController.shared.showAccountAgenda(.create(start ?? day ?? now))
+                }
+                if events.contains(where: { !$0.isAllDay && $0.status != "cancelled" }) ||
+                    !AppState.shared.recordingIndex.finishedWithSnapshot.isEmpty {
+                    Button(PublicUICopy.text("Copy a meeting to my account…", "Copiar una reunión a mi cuenta…")) {
+                        WorkspaceWindowController.shared.showAccountAgenda(.copy)
+                    }
+                }
+                if !account.cache.pending.isEmpty {
+                    Button(PublicUICopy.text("Review pending changes…", "Revisar cambios pendientes…")) {
+                        WorkspaceWindowController.shared.showAccountAgenda(.pending)
+                    }
+                }
+            }
+        }
         .readsSharedClock(clock)
     }
 }
@@ -99,7 +121,7 @@ struct AccountMeetingRow: View {
     let meeting: AccountMeeting
 
     var body: some View {
-        Button { WorkspaceWindowController.shared.showAccountAgenda(meetingID: meeting.id) } label: {
+        Button { WorkspaceWindowController.shared.showAccountAgenda(.meeting(meeting.id)) } label: {
             HStack(alignment: .top, spacing: 10) {
                 VStack(alignment: .trailing, spacing: 1) {
                     if let start = AccountMeeting.date(meeting.startAt) {

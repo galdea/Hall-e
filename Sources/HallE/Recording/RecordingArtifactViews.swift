@@ -237,7 +237,7 @@ struct TranscriptReaderView: View {
     private func visibleText(_ loaded: LoadedTranscript?) -> String {
         guard let loaded else { return "" }
         guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return loaded.text }
-        let matches = loaded.lines.filter { $0.localizedCaseInsensitiveContains(query) }
+        let matches = loaded.lines.filter { $0.localizedStandardContains(query) }
         return matches.isEmpty
             ? PublicUICopy.text("No transcript lines match “\(query)”.",
                                 "Ninguna línea de la transcripción coincide con «\(query)».")

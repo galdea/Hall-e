@@ -56,6 +56,37 @@ Movimiento: solo el que comunica estado (logo al grabar, hoja que entra, cambio 
 - **Windows.** No se puede compilar ni ver desde macOS: solo cambios de bajo riesgo (valores de color y radios,
   bordes fuera), manteniendo verde la prueba de contraste. Plantillas, fuentes y animación quedan pendientes.
 
+## Workspace y popover en macOS: variante fina («Atlas»)
+
+Decisión del dueño (16 dic 2026): en el Workspace de macOS los componentes de Grafito se veían anchos y
+pobres. Se pidió algo más sofisticado y corporativo manteniendo la paleta. Esta variante vive en
+`Sources/HallE/Workspace/Atlas/AtlasStyle.swift` y **solo** aplica al Workspace (mapa, catálogo, ficha de
+proyecto, alta de proyecto) y al cuerpo del popover del calendario. `Grafito.swift` no cambia de valores: lo
+siguen usando invitaciones, inicio de sesión y editores. Donde esta sección contradice a «Tokens», manda esta
+sección para esas superficies; el móvil y Windows siguen con «Tokens».
+
+| Rol | Claro | Oscuro |
+|---|---|---|
+| Fondo | `#f6f4f0` | `#2f3136` |
+| Barra superior / ficha | `#f1eee9` | `#34363c` |
+| Tarjeta | `#ffffff` | `#3a3d44` |
+| Campo | `#eae7e1` | `#43464e` |
+| Hover / selección | `#efebe5` / `#e6e2da` | `#383b42` / `#40434b` |
+| Texto / secundario / tenue | `#1d1a17` / `#55524c` / `#67635c` | `#eef0f3` / `#c9cdd4` / `#9da2ab` |
+| Acento / acento como texto | `#1d4ed8` | `#60a5fa` / `#a5cdfd` |
+| Primario (relleno / etiqueta) | `#1d1a17` / `#f6f4f0` | `#f6f4f0` / `#1d1a17` |
+
+- Tipo base 13; etiquetas de sección 10.5 en mayúsculas con interletrado; cifras tabulares.
+- Radios: ventana 14, caja 10, control 7. Controles de 28 de alto. Aquí **sí** hay líneas de 1 px
+  (texto al 9 % y al 16 %) en vez de bloques de tono: es lo que quita el aspecto «ancho».
+- Una sola curva para todo el movimiento: `cubic-bezier(.22, 1, .36, 1)`. Respeta «Reducir movimiento».
+- El logotipo IMBA va en la barra del Workspace en lugar de la palabra «Workspace» y se dibuja al abrir la
+  ventana con la misma animación del móvil. La geometría se genera desde `prototype/assets/imba-wordmark.js`
+  (`ImbaWordmarkGeometry.swift`); no se redibuja a mano.
+- En el popover, «Workspace» es una cuarta pestaña en azul IMBA junto a Día/Semana/Mes y abre la ventana
+  grande; un clic fuera de esa ventana la oculta. Los controles de grabación del popover conservan su aspecto
+  nativo.
+
 ## Qué queda fuera
 
 Diálogos del sistema (alertas, paneles de abrir/guardar, menús nativos, `MessageBox`), capturas de tienda,

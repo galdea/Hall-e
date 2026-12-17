@@ -22,12 +22,20 @@ final class AppState {
         let visible = Set(accounts.map(\.email))
         return allCalendarSources.filter { visible.contains($0.accountEmail) }
     }
-    var agenda: [UnifiedEvent] {
+    var scheduledAgenda: [UnifiedEvent] {
         let owner = AccountAgendaModel.shared.partition
         guard DebugFixtures.bypassSignIn || owner != nil else { return [] }
         let visible = Set(accounts.map(\.email))
-        let schedule = DebugFixtures.bypassSignIn ? syncedAgenda : syncedAgenda.filter { Self.visible($0, accounts: visible) }
-        let local = localCaptureEvents.filter { DebugFixtures.bypassSignIn || (owner != nil && $0.ownerPartition == owner) }.map(\.unifiedEvent)
+        return DebugFixtures.bypassSignIn ? syncedAgenda : syncedAgenda.filter { Self.visible($0, accounts: visible) }
+    }
+    var agenda: [UnifiedEvent] {
+        let owner = AccountAgendaModel.shared.partition
+        guard DebugFixtures.bypassSignIn || owner != nil else { return [] }
+        let schedule = scheduledAgenda
+        let local = localCaptureEvents.filter {
+            $0.mergedIntoDedupKey == nil
+                && (DebugFixtures.bypassSignIn || (owner != nil && $0.ownerPartition == owner))
+        }.map(\.unifiedEvent)
         return (schedule + local).sorted { $0.startTs < $1.startTs }
     }
 

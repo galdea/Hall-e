@@ -38,9 +38,9 @@ struct SpanishParityTests {
         }
         // Updated deliberately: "Start recording" lost its ellipsis because it
         // now starts the capture instead of opening a window, and the window it
-        // used to open became its own item, "Recording options…".
+        // used to open became its own item, "Choose audio source…".
         #expect(english == ["Next meeting: Weekly sync", "Join", "",
-                            "Start recording", "Recording options…", "Record WhatsApp call…", "",
+                            "Start recording", "Choose audio source…", "Record WhatsApp call…", "",
                             "Open Workspace…", "Import audio files…", "",
                             "Settings…", "Refresh", "", "Quit Imba-Context"])
 
@@ -49,7 +49,7 @@ struct SpanishParityTests {
                                           recordingTitle: nil, target: nil).items.map(\.title)
         }
         #expect(spanish == ["Próxima reunión: Weekly sync", "Unirse", "",
-                            "Iniciar grabación", "Opciones de grabación…", "Grabar llamada de WhatsApp…", "",
+                            "Iniciar grabación", "Elegir fuente de audio…", "Grabar llamada de WhatsApp…", "",
                             "Abrir espacio de trabajo…", "Importar archivos de audio…", "",
                             "Ajustes…", "Actualizar", "", "Salir de Imba-Context"])
         #expect(english.count == spanish.count)
@@ -90,7 +90,7 @@ struct SpanishParityTests {
             }
         }
         #expect(keys("en") == keys("es"))
-        // One more empty slot than before: "Recording options…" was inserted
+        // One more empty slot than before: "Choose audio source…" was inserted
         // after "Start recording" and carries no key equivalent.
         #expect(keys("es") == ["", "", "", "", "w", "", "", ",", "r", "", "q"])
     }
@@ -384,23 +384,10 @@ struct SpanishParityTests {
         #expect(Set(english).isDisjoint(with: Set(spanish)))
     }
 
-    /// Slice 2 added a focus block with its own labels: the one that records
-    /// the meeting on screen, the labelled menu that keeps the ad-hoc
-    /// recording, and the gear. The six constants above are unchanged.
     @Test func popoverFocusBlockCopyRendersInEnglishAndSpanish() {
-        let copy: () -> [String] = {
-            [PopoverQuickActionCopy.recordMeeting, PopoverQuickActionCopy.otherRecording,
-             PopoverQuickActionCopy.recordWithoutMeeting, PopoverQuickActionCopy.options,
-             PopoverQuickActionCopy.moreMenu]
-        }
-        let english = rendered("en", copy), spanish = rendered("es", copy)
-        #expect(english == ["Record meeting", "Other recording", "Record without a meeting",
-                            "Options…", "Settings and more"])
-        #expect(spanish == ["Grabar reunión", "Otra grabación", "Grabar sin reunión",
-                            "Opciones…", "Ajustes y más"])
-        // "Record meeting" opens the consent alert first, but it is the
-        // meeting's own Record — it carries no ellipsis, like the row's button.
-        #expect(!english[0].contains("…") && !spanish[0].contains("…"))
+        let copy = { [PopoverQuickActionCopy.recordMeeting, PopoverQuickActionCopy.moreMenu] }
+        #expect(rendered("en", copy) == ["Record meeting", "Settings and more"])
+        #expect(rendered("es", copy) == ["Grabar reunión", "Ajustes y más"])
     }
 
     /// The calendar's own words, in both languages.

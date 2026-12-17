@@ -100,12 +100,8 @@ private struct PopoverFocusBlock: View {
                     // the name is asked for afterwards in the floating panel,
                     // which does not take focus.
                     Button { WorkspaceNavigation.startRecording() } label: {
-                        Label(PopoverQuickActionCopy.startRecording, systemImage: "record.circle")
+                        Label(PopoverQuickActionCopy.recordMeeting, systemImage: "record.circle")
                     }.buttonStyle(.borderedProminent)
-                    // A one-item menu is a button (HIG, pull-down buttons); the
-                    // ellipsis says it opens a window.
-                    Button(PopoverQuickActionCopy.options) { WorkspaceNavigation.showRecordingOptions() }
-                        .help(PopoverQuickActionCopy.recordingOptions)
                     Spacer(minLength: 0)
                 }
                 // *Under* the buttons, never above them: a meeting's name right
@@ -116,17 +112,11 @@ private struct PopoverFocusBlock: View {
                 if let focus {
                     meetingText(focus, now: now)
                     HStack(spacing: 8) {
-                        // The calendar path, on purpose: `RecordingCoordinator`
-                        // shows the consent + audio-source alert before anything
-                        // is captured, and the recording carries this meeting's
-                        // title and project. The button under "Now" used to
-                        // start an untitled recording of nothing in particular.
                         Button { Features.current.startRecording(for: focus) } label: {
                             Label(PopoverQuickActionCopy.recordMeeting, systemImage: "record.circle")
                         }.buttonStyle(.borderedProminent)
                         joinButton(focus)
                         Spacer(minLength: 0)
-                        otherRecordingMenu
                     }
                 }
             case .recordingFocus:
@@ -185,17 +175,6 @@ private struct PopoverFocusBlock: View {
                 Label(PopoverQuickActionCopy.join, systemImage: "video.fill")
             }
         }
-    }
-
-    /// Recording without a meeting is still one click on the menu plus one on
-    /// the item, and it is labelled — not a bare chevron beside another button.
-    private var otherRecordingMenu: some View {
-        Menu(PopoverQuickActionCopy.otherRecording) {
-            Button(PopoverQuickActionCopy.recordWithoutMeeting) { WorkspaceNavigation.startRecording() }
-            Button(PopoverQuickActionCopy.recordingOptions) { WorkspaceNavigation.showRecordingOptions() }
-        }
-        // The same size as the two buttons it shares the row with.
-        .menuStyle(.button).fixedSize()
     }
 
     /// The recording and, right under it, its health (microphone, Mac audio,
@@ -257,7 +236,7 @@ private struct PopoverPeriodBar: View {
         let locale = AppLanguageStore.shared.locale
         let now = clock.now
         HStack {
-            Text(title(now: now, locale: locale)).font(.headline).lineLimit(1)
+            Text(title(now: now, locale: locale)).font(Atlas.font(14, .medium)).lineLimit(1)
             Spacer()
             PeriodNavigator(previousLabel: label(previous: true), nextLabel: label(previous: false),
                             onPrevious: { shift(-1) },
@@ -355,26 +334,31 @@ private struct PopoverPeriodContent: View {
         let start = calendar.startOfDay(for: selection.anchor)
         let days = (0..<7).compactMap { calendar.date(byAdding: .day, value: $0, to: start) }
         let locale = AppLanguageStore.shared.locale
+        let groups = PopoverWeekGroup.make(days: days) { list(for: $0, now: now).isEmpty }
         return ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                ForEach(days, id: \.timeIntervalSince1970) { day in
-                    let dayList = list(for: day, now: now)
-                    let isToday = calendar.isDate(day, inSameDayAs: now)
-                    VStack(alignment: .leading, spacing: 2) {
+                ForEach(groups) { group in
+                    if group.isEmpty {
                         HStack {
-                            Text(CalendarFormat.weekDayHeader(day, now: now, calendar: calendar, locale: locale))
-                                .font(.subheadline.weight(.semibold))
-                                // Explicit Grafito colors avoid macOS popover vibrancy darkening over white windows.
-                                .foregroundStyle(isToday && !dayList.isEmpty ? Grafito.accent : Grafito.muted)
+                            Text(CalendarFormat.weekDayHeader(group.first, now: now, calendar: calendar, locale: locale)
+                                 + (group.days.count > 1
+                                    ? " – " + CalendarFormat.weekDayHeader(group.last, now: now, calendar: calendar, locale: locale) : ""))
+                                .font(Atlas.font(12.5)).foregroundStyle(Atlas.faint).lineLimit(1)
                             Spacer()
-                            if dayList.isEmpty {
-                                Text(CalendarCopy.noMeetings).font(.caption).foregroundStyle(Grafito.muted)
-                            }
+                            Text(CalendarCopy.noMeetings).font(Atlas.font(12)).foregroundStyle(Atlas.faint)
                         }
                         .padding(.horizontal, 10)
                         .accessibilityElement(children: .combine)
-                        if !dayList.isEmpty {
-                            DayAgendaRows(list: dayList, suppressedKey: suppressed, onSelect: onSelect)
+                    } else {
+                        let day = group.first
+                        let isToday = calendar.isDate(day, inSameDayAs: now)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(CalendarFormat.weekDayHeader(day, now: now, calendar: calendar, locale: locale))
+                                .font(Atlas.font(12.5, .medium))
+                                // Explicit colors avoid macOS popover vibrancy darkening over white windows.
+                                .foregroundStyle(isToday ? Atlas.accentText : Atlas.dim)
+                                .padding(.horizontal, 10)
+                            DayAgendaRows(list: list(for: day, now: now), suppressedKey: suppressed, onSelect: onSelect)
                         }
                     }
                 }
@@ -404,6 +388,25 @@ private struct PopoverPeriodContent: View {
                 }
             }
         }
+    }
+}
+
+/// The week list, with each run of empty days folded into one line.
+struct PopoverWeekGroup: Identifiable, Equatable {
+    var days: [Date]
+    var isEmpty: Bool
+    var id: Date { days[0] }
+    var first: Date { days[0] }
+    var last: Date { days[days.count - 1] }
+
+    static func make(days: [Date], isEmpty: (Date) -> Bool) -> [PopoverWeekGroup] {
+        var groups: [PopoverWeekGroup] = []
+        for day in days {
+            let empty = isEmpty(day)
+            if empty, let last = groups.last, last.isEmpty { groups[groups.count - 1].days.append(day) }
+            else { groups.append(PopoverWeekGroup(days: [day], isEmpty: empty)) }
+        }
+        return groups
     }
 }
 
@@ -461,17 +464,32 @@ struct PopoverRootView: View {
                     // and stops the meeting's audio: it is the same decision, one
                     // step later, and the popover is the only surface reachable
                     // from inside a call without hunting for a window.
-                    ScreenRecordingControl()
+                    if recorder.isRecording || ScreenRecordingCenter.shared.showsInBanner {
+                        ScreenRecordingControl()
+                    }
                 }
                 .padding(.horizontal, 14).padding(.bottom, 12)
             }
-            .background(Grafito.top)
-            Rectangle().fill(Grafito.divider).frame(height: 1)
+            .background(Atlas.top)
+            AtlasHairline()
             VStack(spacing: 8) {
-                Picker(PublicUICopy.text("View", "Vista"), selection: $mode) {
-                    ForEach(PopoverMode.allCases) { Text($0.label).tag($0) }
+                // Day, Week and Month switch the list below. Workspace sits beside
+                // them as a fourth tab in the accent colour because it is a
+                // different thing: it opens the big window with the project map.
+                HStack(spacing: 8) {
+                    AtlasSegmented(options: PopoverMode.allCases, selection: $mode) { $0.label }
+                        .accessibilityElement(children: .contain)
+                        .accessibilityLabel(PublicUICopy.text("View", "Vista"))
+                    Spacer(minLength: 0)
+                    Button { WorkspaceWindowController.shared.show() } label: {
+                        HStack(spacing: 5) {
+                            Text(L10n.text("common.workspace"))
+                            Image(systemName: "arrow.up.right").font(.system(size: 9, weight: .semibold))
+                        }
+                    }
+                    .buttonStyle(AtlasButtonStyle(kind: .accent))
+                    .help(PublicUICopy.text("Open your projects map", "Abrir el mapa de tus proyectos"))
                 }
-                .pickerStyle(.segmented).labelsHidden()
                 PopoverPeriodBar(mode: mode, selection: $selection, calendar: cal)
             }
             .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 6)
@@ -484,11 +502,9 @@ struct PopoverRootView: View {
                 // broken layout; fading the last few points says "more below"
                 // directly against opaque `Grafito.background`.
                 .mask(ScrollEdgeFade())
-            Rectangle().fill(Grafito.divider).frame(height: 1)
-            footer
         }
         .frame(width: 460, height: 620)
-        .background(Grafito.background.ignoresSafeArea())
+        .background(Atlas.background.ignoresSafeArea())
         .foregroundStyle(Grafito.text)
         .tint(Grafito.prominentBlue)
         .environment(\.locale, language.locale)
@@ -522,9 +538,6 @@ struct PopoverRootView: View {
             // one glyph instead of a footer of three text buttons.
             Menu {
                 Button(StatusMenuCopy.settings) { SettingsWindowController.shared.show() }
-                Button(PublicUICopy.text("Account calendar", "Calendario de la cuenta")) {
-                    WorkspaceWindowController.shared.showAccountAgenda()
-                }
                 Divider()
                 Button(StatusMenuCopy.quit) { NSApp.terminate(nil) }
             } label: {
@@ -535,17 +548,6 @@ struct PopoverRootView: View {
             .accessibilityLabel(PopoverQuickActionCopy.moreMenu)
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
-    }
-
-    // MARK: - Footer
-
-    private var footer: some View {
-        HStack {
-            Spacer()
-            Button(L10n.text("common.workspace")) { WorkspaceWindowController.shared.show() }
-                .buttonStyle(.borderless).font(.callout).foregroundStyle(Grafito.text)
-        }
-        .padding(.horizontal, 14).padding(.vertical, 8)
     }
 
     // MARK: - Sync

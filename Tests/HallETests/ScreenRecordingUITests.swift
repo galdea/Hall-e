@@ -103,23 +103,19 @@ struct ScreenRecordingUITests {
 
     @Test func eachQualityShowsItsApproximateSizePerMinute() {
         let english = rendered("en") { ScreenClipQuality.allCases.map(ScreenRecordingCopy.qualityChoice) }
-        #expect(english == ["Light · about 11 MB per minute",
+        #expect(english == ["Light · about 3 MB per minute",
                             "High definition · about 60 MB per minute"])
 
         let spanish = rendered("es") { ScreenClipQuality.allCases.map(ScreenRecordingCopy.qualityChoice) }
-        #expect(spanish == ["Ligera · unos 11 MB por minuto",
+        #expect(spanish == ["Ligera · unos 3 MB por minuto",
                             "Alta definición · unos 60 MB por minuto"])
     }
 
-    /// Every item of the menu beside the record button starts a capture, so
-    /// its label is a verb. As "Quality" / "Calidad" it read as a setting.
-    @Test func theQualityMenuSaysThatItRecords() {
-        #expect(rendered("en") { ScreenRecordingCopy.recordIn } == "Record in…")
-        #expect(rendered("es") { ScreenRecordingCopy.recordIn } == "Grabar en…")
-        #expect(rendered("en") { ScreenRecordingCopy.qualityMenuAccessibilityLabel }
-                == "Record the screen in the quality you choose")
-        #expect(rendered("es") { ScreenRecordingCopy.qualityMenuAccessibilityLabel }
-                == "Grabar la pantalla en la calidad que elijas")
+    @Test func defaultCaptureIsLightAndHDIsExplicit() {
+        #expect(ScreenClipQuality.default == .light)
+        for language in ["en", "es"] {
+            #expect(rendered(language) { ScreenRecordingCopy.recordHD }.contains("HD"))
+        }
     }
 
     // MARK: - The meeting detail's clip line (D5)
@@ -213,9 +209,7 @@ struct ScreenRecordingUITests {
             ("error.streamEndedWhileStarting",
              { ScreenRecorderSessionError.streamEndedWhileStarting.localizedDescription }),
             ("error.permissionDenied", { ScreenRecordingPermissionError().localizedDescription }),
-            ("qualityMenuAccessibilityLabel", { ScreenRecordingCopy.qualityMenuAccessibilityLabel }),
-            // Slice 2: the bare chevron became a labelled pull-down.
-            ("recordIn", { ScreenRecordingCopy.recordIn }),
+            ("recordHD", { ScreenRecordingCopy.recordHD }),
             ("pickerDismissedReason", { ScreenRecordingAvailability.pickerDismissedReason }),
             ("consent.title", { ScreenRecordingConsent.title }),
             ("consent.body", { ScreenRecordingConsent.body }),

@@ -395,20 +395,23 @@ struct CalendarRulesTests {
         #expect(CalendarFormat.relativeDay(april(4, 1), now: april(5, 12), calendar: santiago) == .yesterday)
     }
 
-    /// The Workspace's default meeting uses the same rule, limited to today;
-    /// another day keeps "the first one still ahead on that day".
-    @MainActor @Test func theWorkspaceOffersTheSameMeetingAsThePopoverForToday() {
+    /// Atlas has no Today column. Exercise the agenda day boundary and focus resolver directly.
+    @MainActor @Test func agendaFocusRespectsDayAndDeclinedMeetings() {
+        func focus(_ events: [UnifiedEvent], on day: Date, now: Date) -> UnifiedEvent? {
+            let start = monday.startOfDay(for: day)
+            guard let end = monday.date(byAdding: .day, value: 1, to: start) else { return nil }
+            let visible = events.filter { TimelineBuilder.covers($0, dayStart: start, dayEnd: end, calendar: monday) }
+            return WorkspaceNavigation.nextMeeting(in: visible, now: now)
+        }
         let now = date(2026, 12, 11, 10)
         let events = [
             event("declined", start: date(2026, 12, 11, 9, 55), response: "declined"),
             event("today", start: date(2026, 12, 11, 16)),
             event("tomorrow", start: date(2026, 12, 12, 9)),
         ]
-        #expect(WorkspaceTodayFocus.meeting(in: events, day: nil, now: now, calendar: monday)?.dedupKey == "today")
-        #expect(WorkspaceTodayFocus.meeting(in: events, day: date(2026, 12, 12), now: now,
-                                            calendar: monday)?.dedupKey == "tomorrow")
-        // Nothing left today: tomorrow's meeting is not put forward as today's.
-        #expect(WorkspaceTodayFocus.meeting(in: [events[2]], day: nil, now: now, calendar: monday) == nil)
+        #expect(focus(events, on: now, now: now)?.dedupKey == "today")
+        #expect(focus(events, on: date(2026, 12, 12), now: now)?.dedupKey == "tomorrow")
+        #expect(focus([events[2]], on: now, now: now) == nil)
     }
 
     // MARK: - Row text

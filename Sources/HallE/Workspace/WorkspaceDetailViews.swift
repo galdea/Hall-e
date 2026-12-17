@@ -130,8 +130,23 @@ struct MeetingInspectorView: View {
                             if session.transcriptStatus != .completed {
                                 HalleStatusBadge(text: session.transcriptStatus.displayLabel, tone: transcriptTone(session.transcriptStatus))
                             }
+                            if session.sourceKind == .whatsAppCall || session.callIdentityKey?.hasPrefix("whatsapp:") == true {
+                                Label("WhatsApp", systemImage: "phone.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
                             Spacer()
+                            if session.mergedFromLocalEventID != nil {
+                                Button(PublicUICopy.text("Unlink", "Desvincular")) {
+                                    Task { await SessionEventLinkingService.unlink(sessionID: session.id) }
+                                }
+                                .buttonStyle(.link)
+                                .font(.caption)
+                            }
                             Text(session.startedAt, style: .time).foregroundStyle(.secondary)
+                        }
+                        if let pendingLink = session.pendingScheduledMeetingLink {
+                            PendingScheduledMeetingLinkBanner(session: session, pending: pendingLink)
                         }
                         if session.transcriptStatus == .failed {
                             TranscriptionRecoveryControls(session: session)
@@ -283,6 +298,23 @@ struct RecordingDetailView: View {
                                value: Self.audioStatusText(for: session))
                 if let note = session.notePath {
                     LabeledContent(PublicUICopy.text("Note", "Nota"), value: note)
+                }
+                if session.sourceKind == .whatsAppCall || session.callIdentityKey?.hasPrefix("whatsapp:") == true {
+                    HStack(spacing: 8) {
+                        Label("WhatsApp", systemImage: "phone.fill")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        if session.mergedFromLocalEventID != nil {
+                            Button(PublicUICopy.text("Unlink from scheduled meeting", "Desvincular de la reunión agendada")) {
+                                Task { await SessionEventLinkingService.unlink(sessionID: session.id) }
+                            }
+                            .buttonStyle(.link)
+                            .font(.caption)
+                        }
+                    }
+                }
+                if let pendingLink = session.pendingScheduledMeetingLink {
+                    PendingScheduledMeetingLinkBanner(session: session, pending: pendingLink)
                 }
                 if recorder.currentSession?.id == session.id && recorder.isRecording {
                     VStack(alignment: .leading, spacing: 6) {
@@ -528,4 +560,61 @@ struct VaultDocumentDetailView: View {
 @MainActor private func revealVaultPath(_ relative: String) {
     guard let root = VaultAccess.currentVaultURL() else { return }
     NSWorkspace.shared.activateFileViewerSelecting([root.appendingPathComponent(ObsidianVaultConfig.load()?.subfolderName ?? "Imba-Context").appendingPathComponent(relative)])
+}
+
+private struct PendingScheduledMeetingLinkBanner: View {
+    let session: RecordingSession
+    let pending: PendingScheduledMeetingLink
+    @State private var appState = AppState.shared
+    @State private var working = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(PublicUICopy.text(
+                "Link this call to “\(pending.targetTitle)”?",
+                "¿Vincular esta llamada con «\(pending.targetTitle)»?"
+            ))
+            .font(.callout.weight(.medium))
+            if !pending.evidence.isEmpty {
+                Text(pending.evidence)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            HStack(spacing: 8) {
+                Button(PublicUICopy.text("Link to meeting", "Vincular con «\(pending.targetTitle)»")) {
+                    working = true
+                    Task {
+                        let target = appState.scheduledAgenda.first(where: { $0.dedupKey == pending.targetDedupKey })
+                            ?? UnifiedEvent(
+                                dedupKey: pending.targetDedupKey,
+                                title: pending.targetTitle,
+                                startTs: session.startedAt,
+                                endTs: session.endedAt ?? session.startedAt.addingTimeInterval(3600),
+                                isAllDay: false,
+                                status: "confirmed",
+                                meetingURL: nil,
+                                winnerAccountEmail: "",
+                                projectId: session.eventSnapshot?.projectId,
+                                sourcesJSON: "[]"
+                            )
+                        await SessionEventLinkingService.link(sessionID: session.id, to: target)
+                        working = false
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(working)
+
+                Button(PublicUICopy.text("Dismiss", "Ignorar")) {
+                    SessionEventLinkingService.savePendingLink(sessionID: session.id, pending: nil)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(working)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Grafito.card, in: RoundedRectangle(cornerRadius: 8))
+    }
 }

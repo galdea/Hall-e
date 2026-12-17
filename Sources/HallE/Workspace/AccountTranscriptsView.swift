@@ -30,8 +30,8 @@ struct AccountTranscriptsView: View {
                 if model.cacheReady {
                     let meetings = model.cache.visible.reversed().filter {
                         $0.recordings.contains(where: \.hasTranscript) &&
-                        (query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) ||
-                            $0.project?.name.localizedCaseInsensitiveContains(query) == true)
+                        (query.isEmpty || $0.title.localizedStandardContains(query) ||
+                            $0.project?.name.localizedStandardContains(query) == true)
                     }
                     if meetings.isEmpty {
                         Text(query.isEmpty ? text("No transcripts have synced to this account yet.", "Todavía no hay transcripciones sincronizadas en esta cuenta.") :

@@ -1,6 +1,73 @@
 import SwiftUI
+import AppKit
 
+/// Creating a project is a short guided setup — only the name is required —
+/// and editing one stays the single small form it was. Both save through the
+/// same paths: private save, or create-and-invite with its recoverable draft.
 struct ProjectEditorView: View {
+    /// The five questions of a new project, in order.
+    enum SetupStep: Int, CaseIterable, Identifiable {
+        case name, place, people, work, review
+        var id: Int { rawValue }
+        var title: String {
+            switch self {
+            case .name: PublicUICopy.text("Name", "Nombre")
+            case .place: PublicUICopy.text("Area", "Área")
+            case .people: PublicUICopy.text("People", "Personas")
+            case .work: PublicUICopy.text("Work", "Trabajo")
+            case .review: PublicUICopy.text("Review", "Revisar")
+            }
+        }
+    }
+    @State private var step: SetupStep = .name
+    @State private var area = ""
+    @State private var phrase = ""
+    @State private var goal = ""
+    @State private var domain = ""
+    @State private var logo: NSImage?
+    @State private var repositoryLink = ""
+    @State private var repositoryLinkError: String?
+    @State private var manualRepos: [SetupRepository] = []
+    private var isSetup: Bool { project == nil }
+    private var chosenRepos: [SetupRepository] {
+        let listed = repos.filter { selectedRepos.contains($0.id) }
+        return listed + manualRepos.filter { manual in !listed.contains { $0.id == manual.id } }
+    }
+    /// A company domain as the classifier stores it: `estudiosur.cl`.
+    static func cleanDomain(_ value: String) -> String? {
+        var text = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let at = text.lastIndex(of: "@") { text = String(text[text.index(after: at)...]) }
+        for prefix in ["https://", "http://", "www."] where text.hasPrefix(prefix) { text.removeFirst(prefix.count) }
+        if let slash = text.firstIndex(of: "/") { text = String(text[..<slash]) }
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz0123456789-.")
+        guard text.count >= 4, text.count <= 253, text.contains("."), !text.hasPrefix("."), !text.hasSuffix("."),
+              !text.contains(".."), text.unicodeScalars.allSatisfy(allowed.contains), !sharedMailDomains.contains(text) else { return nil }
+        return text
+    }
+    /// Mail providers anyone can have an address at. As a project's domain they would pull
+    /// every meeting with a Gmail guest into it, so they are never accepted.
+    static let sharedMailDomains: Set<String> = [
+        "gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com", "msn.com", "yahoo.com", "yahoo.es",
+        "icloud.com", "me.com", "mac.com", "proton.me", "protonmail.com", "aol.com", "gmx.com", "zoho.com",
+    ]
+    private var domainIsInvalid: Bool {
+        !domain.trimmingCharacters(in: .whitespaces).isEmpty && Self.cleanDomain(domain) == nil
+    }
+    private func setupAliases(_ keywords: [ProjectAlias]) -> [ProjectAlias] {
+        guard isSetup, let clean = Self.cleanDomain(domain),
+              !keywords.contains(where: { $0.kind == .domain && $0.text == clean }) else { return keywords }
+        return keywords + [ProjectAlias(clean, .domain, .normal)]
+    }
+    /// What only the map keeps about a project. Local to this Mac.
+    private func saveSetupDetails(projectID: String) {
+        guard isSetup else { return }
+        let store = AtlasStore.shared
+        store.setArea(area, for: projectID)
+        store.setPhrase(phrase, for: projectID)
+        store.setGoal(goal, for: projectID)
+        if let logo { try? store.setLogo(logo, for: projectID) }
+    }
+
     let project: Project?
     let onSave: () -> Void
     @Environment(\.dismiss) private var dismiss
@@ -46,20 +113,8 @@ struct ProjectEditorView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     if pendingInvite == nil {
-                        heading
-                        if project == nil {
-                            teamSection
-                            DisclosureGroup {
-                                VStack(alignment: .leading, spacing: 12) {
-                                    keywords
-                                    directory
-                                    repositories
-                                }.padding(.top, 12)
-                            } label: {
-                                Text(t("Other names, contacts and GitHub", "Otros nombres, contactos y GitHub"))
-                                    .foregroundStyle(Grafito.muted)
-                            }
-                        } else { keywords }
+                        if isSetup { setupHeader; setupStep }
+                        else { heading; keywords }
                     }
                     if let pendingInvite, setupSessionIsCurrent {
                         VStack(alignment: .leading, spacing: 4) {
@@ -77,11 +132,12 @@ struct ProjectEditorView: View {
                     }
                 }.padding(24).frame(maxWidth: .infinity, alignment: .leading)
             }
-            actions.padding(.horizontal, 24).padding(.vertical, 15)
-                .background(Grafito.background)
+            if isSetup { AtlasHairline() }
+            actions.padding(.horizontal, 24).padding(.vertical, isSetup ? 12 : 15)
+                .background(isSetup ? Atlas.top : Grafito.background)
         }
-        .background(LinearGradient(colors: [Grafito.top, Grafito.background],
-                                   startPoint: .top, endPoint: .center))
+        .background(isSetup ? AnyShapeStyle(Atlas.background)
+                            : AnyShapeStyle(LinearGradient(colors: [Grafito.top, Grafito.background], startPoint: .top, endPoint: .center)))
         .grafitoPanel()
         .frame(width: 590, height: project == nil ? 650 : 400)
         .disabled(saving).interactiveDismissDisabled(saving)
@@ -116,7 +172,289 @@ struct ProjectEditorView: View {
             }
             let preferences = SetupSuggestionPreferences()
             autoRepositories = preferences.repositories(scope: setupScope)
+            // Nobody is ever pre-selected to be invited: suggestions start unticked.
+            team.reviewed = true
             naming = pendingInvite == nil
+        }
+    }
+
+    // MARK: - Guided setup
+
+    private var cleanName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private var setupHeader: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 8) {
+                if let logo = Grafito.logo {
+                    Image(nsImage: logo).resizable().scaledToFit().frame(width: 58, height: 20).accessibilityLabel("Imba")
+                }
+                Spacer()
+                Text(t("New project · step \(step.rawValue + 1) of \(SetupStep.allCases.count)",
+                       "Nuevo proyecto · paso \(step.rawValue + 1) de \(SetupStep.allCases.count)"))
+                    .font(Atlas.font(12)).foregroundStyle(Atlas.faint)
+            }
+            HStack(spacing: 6) {
+                ForEach(SetupStep.allCases) { item in
+                    Button { if !cleanName.isEmpty || item == .name { step = item } } label: {
+                        VStack(alignment: .leading, spacing: 5) {
+                            RoundedRectangle(cornerRadius: 1.5)
+                                .fill(item.rawValue <= step.rawValue ? Atlas.accent : Atlas.lineStrong).frame(height: 3)
+                            Text(item.title).font(Atlas.font(11, item == step ? .medium : .regular))
+                                .foregroundStyle(item == step ? Atlas.text : Atlas.faint)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(item == step ? .isSelected : [])
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var setupStep: some View {
+        switch step {
+        case .name: setupName
+        case .place: setupPlace
+        case .people: setupPeople
+        case .work: setupWork
+        case .review: setupReview
+        }
+    }
+
+    private func question(_ title: String, _ detail: String? = nil) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(title).font(Atlas.font(21, .medium))
+            if let detail { Text(detail).font(Atlas.font(13)).foregroundStyle(Atlas.dim).fixedSize(horizontal: false, vertical: true) }
+        }
+    }
+
+    private func labelled<Content: View>(_ label: String, optional: Bool = true, @ViewBuilder _ content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text(label).font(Atlas.font(12.5, .medium))
+                if optional { Text(t("optional", "opcional")).font(Atlas.font(11.5)).foregroundStyle(Atlas.faint) }
+            }
+            content()
+        }
+    }
+
+    private var setupName: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            question(t("What’s your project called?", "¿Cómo se llama tu proyecto?"),
+                     t("It is the only thing needed. Everything else can wait.", "Es lo único necesario. Todo lo demás puede esperar."))
+            TextField(t("For example, Estudio Sur", "Por ejemplo, Estudio Sur"), text: $name)
+                .textFieldStyle(.plain).font(Atlas.font(16)).padding(.horizontal, 12).frame(height: 40).focused($naming)
+                .background(Atlas.field, in: RoundedRectangle(cornerRadius: Atlas.boxRadius))
+                .overlay(RoundedRectangle(cornerRadius: Atlas.boxRadius).stroke(naming ? Atlas.accent : Color.clear))
+                .accessibilityLabel(t("Project name", "Nombre del proyecto"))
+            labelled(t("Logo", "Logo")) {
+                HStack(spacing: 12) {
+                    AtlasLogo(name: cleanName.isEmpty ? "?" : cleanName, image: logo, size: 44)
+                    Button(logo == nil ? t("Choose an image…", "Elegir imagen…") : t("Change image…", "Cambiar imagen…")) { chooseSetupLogo() }
+                        .buttonStyle(AtlasButtonStyle())
+                    if logo != nil {
+                        Button(t("Remove", "Quitar")) { logo = nil }.buttonStyle(AtlasButtonStyle(kind: .ghost))
+                    }
+                }
+                Text(t("Without a logo, the project shows its initials.", "Sin logo, el proyecto muestra sus iniciales."))
+                    .font(Atlas.font(12)).foregroundStyle(Atlas.faint)
+            }
+            labelled(t("Other names it goes by", "Otros nombres con los que lo llaman")) {
+                TextEditor(text: $aliases).font(Atlas.font(13)).scrollContentBackground(.hidden).padding(6).frame(height: 64)
+                    .background(Atlas.field, in: RoundedRectangle(cornerRadius: Atlas.controlRadius))
+                    .accessibilityLabel(t("Other names", "Otros nombres"))
+                Text(t("One per line, as they appear in meetings or emails. For example: ESur, Sur Studio.",
+                       "Uno por línea, como aparecen en reuniones o correos. Por ejemplo: ESur, Sur Studio."))
+                    .font(Atlas.font(12)).foregroundStyle(Atlas.faint)
+            }
+        }
+    }
+
+    private var setupPlace: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            question(t("Where does it belong?", "¿Dónde encaja?"),
+                     t("Areas group your projects on the map. You decide what they are.",
+                       "Las áreas agrupan tus proyectos en el mapa. Tú decides cuáles son."))
+            labelled(t("Area", "Área")) {
+                let areas = AtlasStore.shared.data.areas
+                if !areas.isEmpty {
+                    FlowChips(items: areas, selected: area) { area = area == $0 ? "" : $0 }
+                }
+                AtlasField(prompt: areas.isEmpty ? t("For example, Clients", "Por ejemplo, Clientes")
+                                                 : t("Or write a new one", "O escribe una nueva"), text: $area)
+            }
+            labelled(t("In one sentence, what is it?", "En una frase, ¿qué es?")) {
+                AtlasField(prompt: t("For example, booking site for a boutique hotel", "Por ejemplo, sitio de reservas para un hotel boutique"), text: $phrase)
+            }
+            labelled(t("What is the goal right now?", "¿Cuál es la meta ahora?")) {
+                AtlasField(prompt: t("For example, launch the pilot in March", "Por ejemplo, lanzar el piloto en marzo"), text: $goal)
+            }
+        }
+    }
+
+    private var setupPeople: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            question(t("Who do you work with on it?", "¿Con quién trabajas en esto?"),
+                     canCreateShared
+                        ? t("Tick only who you want to invite. Nobody is invited unless you confirm it in the last step.",
+                            "Marca solo a quien quieras invitar. Nadie recibe una invitación si no lo confirmas en el último paso.")
+                        : t("Their meetings will be recognised as part of this project. Nobody is invited.",
+                            "Sus reuniones se reconocerán como parte de este proyecto. No se invita a nadie."))
+            VStack(alignment: .leading, spacing: 10) {
+                TeamPicker(name: name, aliases: aliases, repositories: chosenRepos.map(\.nameWithOwner),
+                           saved: suggestedContacts, choice: $team)
+                AtlasField(prompt: t("Add an email, e.g. ana@example.com", "Agrega un correo, por ejemplo ana@ejemplo.cl"), text: $manual)
+                    .onChange(of: manual) { _, _ in team.reviewed = true }
+                if typed.valid.contains(where: { team.selected.contains($0) }) {
+                    Text(t("This email is also in the list. Remove it from this field to use the checkbox.",
+                           "Ese correo ya está en la lista. Bórralo del campo para usar la casilla.")).font(Atlas.font(12)).foregroundStyle(Atlas.dim)
+                }
+                if !typed.invalid.isEmpty {
+                    Text(t("Check the email address.", "Revisa el correo que escribiste.")).font(Atlas.font(12)).foregroundStyle(Grafito.error)
+                }
+            }
+            labelled(t("Their company’s domain", "Dominio de su empresa")) {
+                AtlasField(prompt: t("For example, estudiosur.cl", "Por ejemplo, estudiosur.cl"), text: $domain)
+                Text(domainIsInvalid ? t("Write the company’s own domain, like estudiosur.cl. Shared mail services such as gmail.com don’t work here.",
+                                         "Escribe el dominio propio de la empresa, como estudiosur.cl. Los correos compartidos como gmail.com no sirven aquí.")
+                                     : t("Meetings with people from that domain will count towards this project, and can be assigned to it automatically.",
+                                         "Las reuniones con personas de ese dominio contarán para este proyecto y pueden quedar asignadas a él automáticamente."))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .font(Atlas.font(12)).foregroundStyle(domainIsInvalid ? Grafito.error : Atlas.faint)
+            }
+            if !people.isEmpty {
+                DisclosureGroup {
+                    directory.padding(.top, 8)
+                } label: { Text(t("Link contacts you already saved", "Vincular contactos que ya guardaste")).font(Atlas.font(12.5)).foregroundStyle(Atlas.dim) }
+            }
+        }
+    }
+
+    private var setupWork: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            question(t("Where does the work live?", "¿Dónde vive el trabajo?"),
+                     t("Paste the project’s GitHub link if it has one. Only the link is saved; no files are read.",
+                       "Pega el enlace de GitHub del proyecto si tiene uno. Solo se guarda el enlace; no se leen archivos."))
+            labelled("GitHub") {
+                HStack(spacing: 6) {
+                    AtlasField(prompt: "github.com/usuario/repositorio", text: $repositoryLink) { addRepositoryLink() }
+                    Button(t("Add", "Agregar")) { addRepositoryLink() }.buttonStyle(AtlasButtonStyle())
+                        .disabled(repositoryLink.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+                if let repositoryLinkError { Text(repositoryLinkError).font(Atlas.font(12)).foregroundStyle(Grafito.error) }
+                ForEach(chosenRepos) { repo in
+                    HStack(spacing: 8) {
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(Atlas.accent)
+                        Text(repo.nameWithOwner).font(Atlas.font(13))
+                        Spacer()
+                        Button { manualRepos.removeAll { $0.id == repo.id }; selectedRepos.remove(repo.id) } label: {
+                            Image(systemName: "xmark").font(.system(size: 9))
+                        }
+                        .buttonStyle(.plain).foregroundStyle(Atlas.faint)
+                        .accessibilityLabel(t("Remove this repository", "Quitar este repositorio"))
+                    }
+                }
+            }
+            DisclosureGroup {
+                repositories.padding(.top, 4)
+            } label: { Text(t("Choose from my GitHub account instead", "Elegir desde mi cuenta de GitHub")).font(Atlas.font(12.5)).foregroundStyle(Atlas.dim) }
+            Text(t("Folders, notes and conversations (ChatGPT, WhatsApp, Codex) are added afterwards, from the project’s settings.",
+                   "Las carpetas, notas y conversaciones (ChatGPT, WhatsApp, Codex) se agregan después, desde los ajustes del proyecto."))
+                .font(Atlas.font(12)).foregroundStyle(Atlas.faint).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var setupReview: some View {
+        let inviting = canCreateShared ? inviteAddresses : []
+        let keywords = aliases.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        return VStack(alignment: .leading, spacing: 16) {
+            question(t("Does this look right?", "¿Está todo bien?"),
+                     t("Nothing has been created or sent yet.", "Aún no se ha creado ni enviado nada."))
+            VStack(alignment: .leading, spacing: 0) {
+                reviewRow(t("Project", "Proyecto"), cleanName, step: .name)
+                if !keywords.isEmpty { reviewRow(t("Other names", "Otros nombres"), keywords.joined(separator: ", "), step: .name) }
+                reviewRow(t("Logo", "Logo"), logo == nil ? t("Initials", "Iniciales") : t("Image chosen", "Imagen elegida"), step: .name)
+                reviewRow(t("Area", "Área"), area.trimmingCharacters(in: .whitespaces).isEmpty ? "—" : area, step: .place)
+                if !phrase.trimmingCharacters(in: .whitespaces).isEmpty { reviewRow(t("In one sentence", "En una frase"), phrase, step: .place) }
+                if !goal.trimmingCharacters(in: .whitespaces).isEmpty { reviewRow(t("Goal", "Meta"), goal, step: .place) }
+                if let clean = Self.cleanDomain(domain) { reviewRow(t("Company domain", "Dominio de la empresa"), clean, step: .people) }
+                reviewRow("GitHub", chosenRepos.isEmpty ? "—" : chosenRepos.map(\.nameWithOwner).joined(separator: ", "), step: .work)
+            }
+            .background(Atlas.card, in: RoundedRectangle(cornerRadius: Atlas.boxRadius))
+            .overlay(RoundedRectangle(cornerRadius: Atlas.boxRadius).strokeBorder(Atlas.line, lineWidth: 1))
+            VStack(alignment: .leading, spacing: 8) {
+                AtlasSectionLabel(text: inviting.isEmpty ? t("Invitations", "Invitaciones")
+                                                         : t("Will be invited if you choose “Create and invite”", "Se invitará si eliges «Crear e invitar»"))
+                if inviting.isEmpty {
+                    Text(inviteAddresses.isEmpty
+                         ? t("Nobody will be invited. The project stays private to you.", "No se invitará a nadie. El proyecto queda privado para ti.")
+                         : t("The contacts are saved, and nobody is invited: sharing is not available for this account yet.",
+                             "Los contactos se guardan y no se invita a nadie: compartir aún no está disponible para esta cuenta."))
+                        .font(Atlas.font(13)).foregroundStyle(Atlas.dim).fixedSize(horizontal: false, vertical: true)
+                } else {
+                    ForEach(inviting, id: \.self) { email in
+                        HStack(spacing: 8) {
+                            Image(systemName: "envelope").font(.system(size: 11)).foregroundStyle(Atlas.faint)
+                            Text(email).font(Atlas.font(13)).textSelection(.enabled)
+                        }
+                    }
+                    Text(t("Access: only what is shared from the day they join. Earlier meetings stay private.",
+                           "Acceso: solo lo que se comparta desde el día en que se unan. Las reuniones anteriores siguen privadas."))
+                        .font(Atlas.font(12)).foregroundStyle(Atlas.dim).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Text(t("Area, logo, sentence and goal are kept on this Mac only.", "El área, el logo, la frase y la meta se guardan solo en este Mac."))
+                .font(Atlas.font(12)).foregroundStyle(Atlas.faint)
+        }
+    }
+
+    private func reviewRow(_ label: String, _ value: String, step target: SetupStep) -> some View {
+        VStack(spacing: 0) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text(label).font(Atlas.font(12)).foregroundStyle(Atlas.faint).frame(width: 130, alignment: .leading)
+                Text(value).font(Atlas.font(13)).frame(maxWidth: .infinity, alignment: .leading).lineLimit(3)
+                Button(t("Change", "Cambiar")) { step = target }.buttonStyle(.plain).font(Atlas.font(12)).foregroundStyle(Atlas.accentText)
+            }
+            .padding(.horizontal, 12).padding(.vertical, 9)
+            AtlasHairline()
+        }
+    }
+
+    private func addRepositoryLink() {
+        guard let parsed = AtlasLogic.parseGitHub(repositoryLink) else {
+            repositoryLinkError = t("Paste a link like github.com/user/repository.", "Pega un enlace como github.com/usuario/repositorio.")
+            return
+        }
+        let repo = SetupRepository(nameWithOwner: parsed.nameWithOwner, url: parsed.url, isPrivate: false)
+        if !chosenRepos.contains(where: { $0.id == repo.id }) { manualRepos.append(repo) }
+        repositoryLink = ""; repositoryLinkError = nil
+    }
+
+    private func chooseSetupLogo() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image]
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url, let image = NSImage(contentsOf: url) else { return }
+        logo = image
+    }
+
+    private var setupNavigation: some View {
+        HStack {
+            Button(L10n.text("common.cancel")) { dismiss() }.buttonStyle(AtlasButtonStyle(kind: .ghost))
+            Spacer()
+            if step != .name {
+                Button(t("Back", "Atrás")) { step = SetupStep(rawValue: step.rawValue - 1) ?? .name }.buttonStyle(AtlasButtonStyle())
+            }
+            if step != .review {
+                if step != .work {
+                    Button(t("Skip to review", "Ir a revisar")) { step = .review }.buttonStyle(AtlasButtonStyle(kind: .ghost))
+                        .disabled(cleanName.isEmpty || !typed.invalid.isEmpty || domainIsInvalid)
+                }
+                Button(t("Continue", "Continuar")) { step = SetupStep(rawValue: step.rawValue + 1) ?? .review }
+                    // On the GitHub step, Return adds the link being typed instead of moving on.
+                    .buttonStyle(AtlasButtonStyle(kind: .primary)).keyboardShortcut(step == .work ? nil : KeyboardShortcut.defaultAction)
+                    .disabled(cleanName.isEmpty || !typed.invalid.isEmpty || domainIsInvalid)
+            }
         }
     }
 
@@ -174,7 +512,7 @@ struct ProjectEditorView: View {
     private var actions: some View {
         VStack(alignment: .leading, spacing: 9) {
             if let saveError { Text(saveError).foregroundStyle(Grafito.error).fixedSize(horizontal: false, vertical: true) }
-            if pendingInvite == nil && !inviteAddresses.isEmpty {
+            if pendingInvite == nil && !inviteAddresses.isEmpty && (!isSetup || step == .review) {
                 if canCreateShared {
                     Text(t("Invitations appear in Imba. Members see only what’s shared from the day they join.",
                            "La invitación llega por Imba. Verán solo lo que se comparta desde que se unan."))
@@ -183,24 +521,29 @@ struct ProjectEditorView: View {
                        "Se guardan los contactos elegidos. La IA solo los usa si lo permites."))
                     .foregroundStyle(Grafito.muted)
             }
+            if isSetup && pendingInvite == nil && step != .review { setupNavigation } else {
             HStack {
                 if saving { ProgressView().controlSize(.small) }
                 Button(L10n.text("common.cancel")) { dismiss() }.buttonStyle(.plain)
                 Spacer()
+                if isSetup && pendingInvite == nil {
+                    Button(t("Back", "Atrás")) { step = .work }.buttonStyle(AtlasButtonStyle())
+                }
                 if pendingInvite == nil {
                     Button(project == nil ? t("Save privately", "Guardar en privado") : t("Save", "Guardar")) { save() }
                         .buttonStyle(GrafitoAction(primary: !canCreateShared || inviteAddresses.isEmpty))
-                        .disabled(!ready || !setupSessionIsCurrent || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !typed.invalid.isEmpty)
+                        .disabled(!ready || !setupSessionIsCurrent || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !typed.invalid.isEmpty || domainIsInvalid)
                 }
                 if project == nil && ready && setupSessionIsCurrent && (pendingInvite != nil || (canCreateShared && !inviteAddresses.isEmpty)) {
                     Button(inviteButtonTitle) {
                         if let pendingInvite { performInvite(pendingInvite, creating: false) }
                         else { proposeInvite() }
                     }.buttonStyle(GrafitoAction())
-                        .disabled(!canCreateShared || inviteStoreFailed || !typed.invalid.isEmpty ||
+                        .disabled(!canCreateShared || inviteStoreFailed || !typed.invalid.isEmpty || domainIsInvalid ||
                                   (pendingInvite == nil ? name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty : pendingInvite!.retryable.isEmpty))
                 }
             }.controlSize(.large).font(Grafito.font(14))
+            }
         }.font(Grafito.font(14))
     }
 
@@ -298,13 +641,14 @@ struct ProjectEditorView: View {
                     return original.isEmpty ? [entry] : original
                 }
                 guard setupSessionIsCurrent else { throw AccountAgendaError.session }
-                try AliasStore.shared.updateThrowing(Project(id: id, name: clean, aliases: preserved, isArchived: project?.isArchived ?? false))
+                try AliasStore.shared.updateThrowing(Project(id: id, name: clean, aliases: setupAliases(preserved), isArchived: project?.isArchived ?? false))
                 try await ProjectAssignmentStore.shared.refreshDisplayName(projectID: id, previousName: project?.name)
                 if project == nil {
                     guard setupSessionIsCurrent else { throw AccountAgendaError.session }
                     try PeopleStore.shared.linkPeople(selectedPeople, to: id)
                     try SetupMailStore().add(confirmedLinks, scope: setupScope, projectID: id)
-                    try SetupRepositoryStore().add(repos.filter { selectedRepos.contains($0.id) }, scope: setupScope, projectID: id)
+                    try SetupRepositoryStore().add(chosenRepos, scope: setupScope, projectID: id)
+                    saveSetupDetails(projectID: id)
                 }
                 onSave(); dismiss()
             } catch { saveError = error.localizedDescription }
@@ -359,10 +703,10 @@ struct ProjectEditorView: View {
                 .filter { !$0.isEmpty }.map { ProjectAlias($0, .keyword, .normal) }
             let draft = ProjectCreationInviteDraft(
                 scope: setupScope, ownerUserID: account.credentials.userId,
-                project: Project(id: id, name: clean, aliases: entries),
+                project: Project(id: id, name: clean, aliases: setupAliases(entries)),
                 accountProjectID: UUID().uuidString.lowercased(), peopleIDs: selectedPeople.sorted(),
                 mailPeople: links,
-                repositories: repos.filter { selectedRepos.contains($0.id) },
+                repositories: chosenRepos,
                 recipients: recipients.map { .init(email: $0) })
             performInvite(draft, creating: true)
         } catch { saveError = error.localizedDescription }
@@ -377,6 +721,7 @@ struct ProjectEditorView: View {
                 if creating { try store.create(draft) }
                 let result = try await AccountAgendaModel.shared.createAndInvite(draft, account: account, store: store)
                 guard setupSessionIsCurrent else { throw ProjectCreationInviteError.accountChanged }
+                saveSetupDetails(projectID: draft.project.id)
                 pendingInvite = result.isComplete ? nil : result
                 if result.isComplete { onSave(); dismiss() }
                 else { saveError = ProjectCreationInviteError.needsReview.localizedDescription }
@@ -473,5 +818,29 @@ enum ProjectSetupPeople {
     }
     private static func tokens(_ value: String) -> Set<String> {
         Set(normalize(value).components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty })
+    }
+}
+
+/// Wrapping chips for a short list of choices (the person's areas).
+private struct FlowChips: View {
+    let items: [String]
+    let selected: String
+    let onTap: (String) -> Void
+    var body: some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: 6, alignment: .leading)], alignment: .leading, spacing: 6) {
+            ForEach(items, id: \.self) { item in
+                let active = item.caseInsensitiveCompare(selected.trimmingCharacters(in: .whitespaces)) == .orderedSame
+                Button { onTap(item) } label: {
+                    Text(item).font(Atlas.font(12.5, active ? .medium : .regular)).lineLimit(1)
+                        .foregroundStyle(active ? Atlas.accentText : Atlas.text)
+                        .padding(.horizontal, 10).frame(height: 26).frame(maxWidth: .infinity)
+                        .background(active ? Atlas.accent.opacity(0.14) : .clear, in: RoundedRectangle(cornerRadius: Atlas.controlRadius))
+                        .overlay(RoundedRectangle(cornerRadius: Atlas.controlRadius).strokeBorder(active ? Atlas.accent : Atlas.lineStrong, lineWidth: 1))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(active ? .isSelected : [])
+            }
+        }
     }
 }

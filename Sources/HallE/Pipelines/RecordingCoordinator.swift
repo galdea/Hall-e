@@ -2205,7 +2205,10 @@ enum RecordingCoordinator {
         session: RecordingSession,
         event: UnifiedEvent,
         transcript: Transcript,
-        fallbackAttendees: [String] = []
+        fallbackAttendees: [String] = [],
+        scheduledAgenda: [UnifiedEvent]? = nil,
+        projects: [Project]? = nil,
+        people: [Person]? = nil
     ) -> MeetingContextAnalysisRequest? {
         let speakerLabeled = transcript.speakerLabeledText.trimmingCharacters(in: .whitespacesAndNewlines)
         let plain = transcript.plainText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2215,6 +2218,7 @@ enum RecordingCoordinator {
         let title = event.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? session.eventTitle : event.title
         let date = HalleDate.day(event.startTs)
+        let startedAtISO = ISO8601DateFormatter().string(from: session.startedAt)
         let rawProject = (event.projectId ?? session.eventSnapshot?.projectId ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let currentProject = rawProject.isEmpty ? "Unclassified" : rawProject
@@ -2247,16 +2251,59 @@ enum RecordingCoordinator {
             .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
             .first(where: { !$0.isEmpty }) ?? ""
 
+        let resolvedAgenda = scheduledAgenda ?? AppState.shared.scheduledAgenda
+        let resolvedProjects = projects ?? AliasStore.shared.projects
+        let resolvedPeople = people ?? PeopleStore.shared.people
+        let nearbyMeetings: [NearbyScheduledMeeting]?
+        if event.dedupKey.hasPrefix("local:") {
+            let nearbyEvents = CalendarProximityMatcher.candidates(
+                in: resolvedAgenda,
+                at: session.startedAt,
+                beforeWindow: 30 * 60,
+                afterWindow: 30 * 60
+            )
+            let iso = ISO8601DateFormatter()
+            let mapped = nearbyEvents.prefix(3).map { cand in
+                let rec = ProjectContextEngineClient.recommendPreMeetingLocal(
+                    event: cand,
+                    projects: resolvedProjects,
+                    people: resolvedPeople
+                )
+                let resolvedProjId = cand.projectId ?? rec.recommendedProjectId
+                let resolvedProjName = resolvedProjId.flatMap { id in
+                    resolvedProjects.first(where: { $0.id == id || $0.name.caseInsensitiveCompare(id) == .orderedSame })?.name ?? id
+                }
+                return NearbyScheduledMeeting(
+                    dedupKey: cand.dedupKey,
+                    title: cand.title,
+                    startTs: iso.string(from: cand.startTs),
+                    endTs: iso.string(from: cand.endTs),
+                    minutesDelta: (cand.startTs.timeIntervalSince(session.startedAt) / 60.0).rounded(),
+                    attendees: cand.attendees.prefix(20).map {
+                        NearbyScheduledMeeting.AttendeeInfo(name: $0.name, email: $0.email)
+                    },
+                    organizerEmail: cand.organizerEmail ?? "",
+                    recommendedProjectId: resolvedProjId,
+                    recommendedProjectName: resolvedProjName
+                )
+            }
+            nearbyMeetings = mapped.isEmpty ? nil : Array(mapped)
+        } else {
+            nearbyMeetings = nil
+        }
+
         return MeetingContextAnalysisRequest(
             transcriptText: transcriptText,
             title: title,
             date: date,
+            startedAt: startedAtISO,
             currentProject: currentProject,
             attendees: mergedAttendees,
             organizerEmail: organizerEmail,
             winnerAccountEmail: winnerAccountEmail,
             calendarId: calendarId,
-            descriptionText: descriptionText
+            descriptionText: descriptionText,
+            nearbyMeetings: nearbyMeetings
         )
     }
 
@@ -2354,7 +2401,56 @@ enum RecordingCoordinator {
                         needsUserConfirmation: response.analysis.needsUserConfirmation
                     )
                 }
-                if response.analysis.needsUserConfirmation || remainingPendingCount > 0 {
+                let matchedMeeting = response.analysis.matchedScheduledMeeting
+                let assignedProject = response.analysis.assignedProjects.count == 1
+                    ? response.analysis.assignedProjects.first
+                    : nil
+                var linkedNeedsReview = false
+                if target == nil, let matchedMeeting, let targetKey = matchedMeeting.dedupKey, !targetKey.isEmpty {
+                    let decision = matchedMeeting.linkDecision
+                    if decision == "auto_link" || decision == "needs_confirmation" {
+                        linkedNeedsReview = await Task { @MainActor () -> Bool in
+                            guard let targetEvent = AppState.shared.scheduledAgenda.first(where: { $0.dedupKey == targetKey }) else {
+                                return false
+                            }
+                            if decision == "auto_link" {
+                                let linked = await SessionEventLinkingService.link(
+                                    sessionID: sessionID,
+                                    to: targetEvent,
+                                    assignedProject: assignedProject
+                                )
+                                if linked { return false }
+                            }
+                            SessionEventLinkingService.savePendingLink(
+                                sessionID: sessionID,
+                                pending: PendingScheduledMeetingLink(
+                                    targetDedupKey: targetEvent.dedupKey,
+                                    targetTitle: targetEvent.title,
+                                    confidence: matchedMeeting.confidence,
+                                    evidence: matchedMeeting.evidence,
+                                    evidenceSignals: matchedMeeting.evidenceSignals
+                                )
+                            )
+                            return true
+                        }.value
+                    }
+                } else if target == nil, let assignedProject {
+                    await MainActor.run {
+                        if let current = RecordingStore.allSessions().first(where: { $0.id == sessionID }),
+                           (current.eventSnapshot?.projectId ?? "").isEmpty,
+                           let canonical = AliasStore.shared.project(resolving: assignedProject) {
+                            let refiled = RecordingLibrary.refile(
+                                session: current,
+                                project: canonical.name,
+                                topic: current.contentTitle,
+                                event: current.eventSnapshot
+                            )
+                            RecordingLibrary.updateNoteRecordingPath(refiled)
+                            NotificationCenter.default.post(name: .halleRecordingChanged, object: nil)
+                        }
+                    }
+                }
+                if response.analysis.needsUserConfirmation || remainingPendingCount > 0 || linkedNeedsReview {
                     let notifyCount = max(remainingPendingCount, 1)
                     await MainActor.run {
                         NotificationScheduler.shared.postPendingContextReview(

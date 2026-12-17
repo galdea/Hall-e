@@ -20,7 +20,7 @@ struct MeetingProjectChooser: View {
 
     private var matches: [Project] {
         AliasStore.shared.projects.filter {
-            !$0.isArchived && (query.isEmpty || $0.name.localizedCaseInsensitiveContains(query))
+            !$0.isArchived && (query.isEmpty || $0.name.localizedStandardContains(query))
         }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 

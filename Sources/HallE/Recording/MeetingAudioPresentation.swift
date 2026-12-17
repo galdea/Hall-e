@@ -71,10 +71,6 @@ enum MeetingAudioPresentation {
         AppPreferences.lastMeetingAudioSource = stored(source)
     }
 
-    static var recordMicrophoneOnly: String {
-        PublicUICopy.text("Record microphone only", "Grabar solo con micrófono")
-    }
-
     static var macAndMicrophone: String {
         PublicUICopy.text("Mac audio + microphone", "Audio del Mac + micrófono")
     }

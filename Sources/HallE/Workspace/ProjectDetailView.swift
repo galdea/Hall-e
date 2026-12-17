@@ -143,9 +143,7 @@ struct ProjectRecordingsView: View {
     }
 }
 
-/// How the project is named, matched and — when an account is connected —
-/// synchronised. `ProjectSyncStatusView` renders nothing without an account,
-/// so this stays a plain naming screen until there is one.
+/// Project-specific settings. Account-wide sync lives in the Workspace toolbar.
 struct ProjectSettingsView: View {
     let project: Project
     let model: WorkspaceViewModel
@@ -233,11 +231,6 @@ struct ProjectSettingsView: View {
                 Text(PublicUICopy.text("Load details reads the selected repository's description, default branch and language using GitHub CLI. Saved details can be sent to AI when external content is allowed. No files are read or membership granted. Remove deletes the local link and details.",
                                        "Cargar detalles lee la descripción, rama principal y lenguaje del repositorio seleccionado mediante GitHub CLI. Los detalles guardados pueden enviarse a la IA si se permite contenido externo. No se leen archivos ni se concede membresía. Quitar elimina el vínculo y los detalles locales."))
                     .font(.caption).foregroundStyle(.secondary)
-            }
-            if AccountAgendaModel.shared.projectSyncStatus != .off {
-                Section(PublicUICopy.text("Account", "Cuenta")) {
-                    ProjectSyncStatusView(model: AccountAgendaModel.shared) { model.refreshDirectory() }
-                }
             }
             if accountModel.sharedProjectsUIEnabled {
                 Section(PublicUICopy.text("Shared project", "Proyecto compartido")) {

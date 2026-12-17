@@ -16,38 +16,103 @@ struct MeetingContextPayload: Codable, Equatable {
     var needsUserConfirmation: Bool
 }
 
+/// Candidate scheduled meeting near a local/WhatsApp recording sent to ImbaBrain
+/// so the brain can evaluate substantive person/topic overlap (never time alone).
+struct NearbyScheduledMeeting: Codable, Equatable, Sendable {
+    struct AttendeeInfo: Codable, Equatable, Sendable {
+        var name: String?
+        var email: String?
+    }
+
+    var dedupKey: String
+    var title: String
+    var startTs: String
+    var endTs: String
+    var minutesDelta: Double
+    var attendees: [AttendeeInfo]
+    var organizerEmail: String
+    var recommendedProjectId: String?
+    var recommendedProjectName: String?
+}
+
+/// Server-verified scheduled-meeting link verdict returned inside ImbaBrain analysis.
+struct MatchedScheduledMeeting: Decodable, Equatable, Sendable {
+    var dedupKey: String?
+    var confidence: Double
+    var evidenceSignals: [String]
+    var evidence: String
+    var linkDecision: String
+
+    enum CodingKeys: String, CodingKey {
+        case dedupKey = "dedup_key"
+        case confidence
+        case evidenceSignals = "evidence_signals"
+        case evidence
+        case linkDecision = "link_decision"
+    }
+
+    init(
+        dedupKey: String? = nil,
+        confidence: Double = 0,
+        evidenceSignals: [String] = [],
+        evidence: String = "",
+        linkDecision: String = "none"
+    ) {
+        self.dedupKey = dedupKey
+        self.confidence = confidence
+        self.evidenceSignals = evidenceSignals
+        self.evidence = evidence
+        self.linkDecision = linkDecision
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        dedupKey = try container.decodeIfPresent(String.self, forKey: .dedupKey)
+        confidence = try container.decodeIfPresent(Double.self, forKey: .confidence) ?? 0
+        evidenceSignals = try container.decodeIfPresent([String].self, forKey: .evidenceSignals) ?? []
+        evidence = try container.decodeIfPresent(String.self, forKey: .evidence) ?? ""
+        linkDecision = try container.decodeIfPresent(String.self, forKey: .linkDecision) ?? "none"
+    }
+}
+
 /// Request body for POST /account/v1/context/meetings/:id/analyze.
 struct MeetingContextAnalysisRequest: Codable, Equatable, Sendable {
     var transcriptText: String
     var title: String
     var date: String
+    var startedAt: String?
     var currentProject: String
     var attendees: [String]
     var organizerEmail: String
     var winnerAccountEmail: String
     var calendarId: String
     var descriptionText: String
+    var nearbyMeetings: [NearbyScheduledMeeting]?
 
     init(
         transcriptText: String,
         title: String = "",
         date: String = "",
+        startedAt: String? = nil,
         currentProject: String = "Unclassified",
         attendees: [String] = [],
         organizerEmail: String = "",
         winnerAccountEmail: String = "",
         calendarId: String = "",
-        descriptionText: String = ""
+        descriptionText: String = "",
+        nearbyMeetings: [NearbyScheduledMeeting]? = nil
     ) {
         self.transcriptText = transcriptText
         self.title = title
         self.date = date
+        self.startedAt = startedAt
         self.currentProject = currentProject
         self.attendees = attendees
         self.organizerEmail = organizerEmail
         self.winnerAccountEmail = winnerAccountEmail
         self.calendarId = calendarId
         self.descriptionText = descriptionText
+        self.nearbyMeetings = nearbyMeetings
     }
 }
 
@@ -57,21 +122,25 @@ struct MeetingContextAnalysisResponse: Decodable, Equatable, Sendable {
         var assignedProjects: [String]
         var needsUserConfirmation: Bool
         var chunksProcessed: Int?
+        var matchedScheduledMeeting: MatchedScheduledMeeting?
 
         enum CodingKeys: String, CodingKey {
             case assignedProjects = "assigned_projects"
             case needsUserConfirmation = "needs_user_confirmation"
             case chunksProcessed = "chunks_processed"
+            case matchedScheduledMeeting = "matched_scheduled_meeting"
         }
 
         init(
             assignedProjects: [String] = [],
             needsUserConfirmation: Bool = false,
-            chunksProcessed: Int? = nil
+            chunksProcessed: Int? = nil,
+            matchedScheduledMeeting: MatchedScheduledMeeting? = nil
         ) {
             self.assignedProjects = assignedProjects
             self.needsUserConfirmation = needsUserConfirmation
             self.chunksProcessed = chunksProcessed
+            self.matchedScheduledMeeting = matchedScheduledMeeting
         }
 
         init(from decoder: Decoder) throws {
@@ -79,6 +148,7 @@ struct MeetingContextAnalysisResponse: Decodable, Equatable, Sendable {
             assignedProjects = try container.decodeIfPresent([String].self, forKey: .assignedProjects) ?? []
             needsUserConfirmation = try container.decodeIfPresent(Bool.self, forKey: .needsUserConfirmation) ?? false
             chunksProcessed = try container.decodeIfPresent(Int.self, forKey: .chunksProcessed)
+            matchedScheduledMeeting = try container.decodeIfPresent(MatchedScheduledMeeting.self, forKey: .matchedScheduledMeeting)
         }
     }
 
@@ -569,7 +639,8 @@ enum ProjectContextEngineClient {
             raw.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        let haystack = normalize("\(event.title) \(event.descriptionText ?? "")")
+        let effectiveTitle = GenericCallTitles.isGeneric(event.title) ? "" : event.title
+        let haystack = normalize("\(effectiveTitle) \(event.descriptionText ?? "")")
         let attendeeEmails = (event.attendees.compactMap(\.email) + [event.organizerEmail].compactMap { $0 })
             .map { $0.lowercased().trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }

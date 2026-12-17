@@ -334,6 +334,9 @@ final class AppDatabase: Sendable {
             }
             try db.create(table: "legacy_notes_index_receipt") { t in t.primaryKey("notesFolderKey", .text) }
         }
+        migrator.registerMigration("v10_local_capture_event_merge") { db in
+            try db.alter(table: "local_capture_event") { $0.add(column: "mergedIntoDedupKey", .text) }
+        }
         return migrator
     }
 }

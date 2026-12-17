@@ -76,19 +76,17 @@ struct WorkspacePlacesTests {
 
     @Test func accountSurfacesStayHiddenUntilAnAccountExists() {
         let none = WorkspaceVisibility()
-        #expect(!none.showsAccountCalendar)
         #expect(!none.showsProjectSyncStatus)
-        #expect(!none.showsCalendarSyncHealth)
+        #expect(!none.showsCalendarSyncHealth(syncing: true, failed: true))
 
         let cloud = WorkspaceVisibility(hasCloudAccount: true)
-        #expect(cloud.showsAccountCalendar)
         #expect(cloud.showsProjectSyncStatus)
-        // A Imba-Context account is not a calendar: calendar sync health stays away.
-        #expect(!cloud.showsCalendarSyncHealth)
+        #expect(!cloud.showsCalendarSyncHealth(syncing: true, failed: true))
 
-        let calendar = WorkspaceVisibility(hasCalendarAccount: true)
-        #expect(calendar.showsCalendarSyncHealth)
-        #expect(!calendar.showsAccountCalendar)
+        let both = WorkspaceVisibility(hasCloudAccount: true, hasCalendarAccount: true)
+        #expect(!both.showsCalendarSyncHealth(syncing: false, failed: false))
+        #expect(both.showsCalendarSyncHealth(syncing: true, failed: false))
+        #expect(both.showsCalendarSyncHealth(syncing: false, failed: true))
     }
 
     // MARK: - Recordings filters

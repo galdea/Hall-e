@@ -4,16 +4,11 @@ import Testing
 
 @MainActor
 struct MeetingAudioPresentationTests {
-    /// Replaces `calendarStartDescribesBothSourcesAndRespectsTheChosenButton`.
-    /// The alert it exercised was removed by owner decision (2026-12-11): a
-    /// calendar meeting records in one click with the default source, and
-    /// microphone only is its own labelled menu item.
-    @Test func theMicrophoneOnlyItemIsLabelledInBothLanguages() {
-        PublicUICopy.$languageOverride.withValue("es") {
-            #expect(MeetingAudioPresentation.recordMicrophoneOnly == "Grabar solo con micrófono")
-        }
-        PublicUICopy.$languageOverride.withValue("en") {
-            #expect(MeetingAudioPresentation.recordMicrophoneOnly == "Record microphone only")
+    @Test func microphoneOnlyStillHasItsOwnSourceExplanation() {
+        for language in ["es", "en"] {
+            PublicUICopy.$languageOverride.withValue(language) {
+                #expect(MeetingAudioPresentation.explanation(for: .microphoneOnly) != MeetingAudioPresentation.explanation(for: .computer))
+            }
         }
     }
 

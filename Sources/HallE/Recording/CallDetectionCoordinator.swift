@@ -104,7 +104,12 @@ final class CallDetectionCoordinator {
         if let event = CallEventMatcher.match(identity, in: AppState.shared.agenda, detectedAt: launch.detectedAt) {
             presentMatchedPrompt(event: event, identity: identity, launch: launch)
         } else {
-            presentUnmatchedPrompt(identity: identity, launch: launch)
+            let nearby = CalendarProximityMatcher.candidates(in: AppState.shared.scheduledAgenda, at: launch.detectedAt)
+            if nearby.count == 1, let candidate = nearby.first {
+                presentSuggestedNearbyPrompt(event: candidate, identity: identity, launch: launch)
+            } else {
+                presentUnmatchedPrompt(identity: identity, launch: launch)
+            }
         }
     }
 
@@ -122,9 +127,26 @@ final class CallDetectionCoordinator {
         }
     }
 
+    private func presentSuggestedNearbyPrompt(event: UnifiedEvent, identity: CallIdentity, launch: CallLaunch) {
+        let alert = CallDetectionCopy.suggestedNearby(provider: identity.provider.displayName,
+                                                      eventTitle: event.title).alert()
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            RecordingCoordinator.startDetectedCall(for: event, identity: identity)
+        case .alertSecondButtonReturn:
+            recordAsSeparateLocalCall(identity: identity, launch: launch)
+        default:
+            break
+        }
+    }
+
     private func presentUnmatchedPrompt(identity: CallIdentity, launch: CallLaunch) {
         let alert = CallDetectionCopy.unmatched(provider: identity.provider.displayName).alert()
         guard alert.runModal() == .alertFirstButtonReturn else { return }
+        recordAsSeparateLocalCall(identity: identity, launch: launch)
+    }
+
+    private func recordAsSeparateLocalCall(identity: CallIdentity, launch: CallLaunch) {
         Task {
             do {
                 let local = try await LocalCaptureEventStore.shared.create(identity: identity, title: launch.title,
@@ -177,6 +199,21 @@ enum CallDetectionCopy {
             buttons: [PublicUICopy.text("Record", "Grabar"),
                       PublicUICopy.text("Open Imba-Context", "Abrir Imba-Context"),
                       PublicUICopy.text("Dismiss", "Descartar")])
+    }
+
+    static func suggestedNearby(provider: String, eventTitle: String) -> CallPromptCopy {
+        CallPromptCopy(
+            message: PublicUICopy.text("Record this \(provider) call in “\(eventTitle)”?",
+                                       "¿Grabar esta llamada de \(provider) en «\(eventTitle)»?"),
+            informative: PublicUICopy.text(
+                "“\(eventTitle)” starts nearby on your calendar. Tell all participants before recording.",
+                "«\(eventTitle)» está agendada cerca en tu calendario. Avísale a cada participante antes de grabar.") + " " + sourceExplanation,
+            buttons: [
+                PublicUICopy.text("Record in “\(eventTitle)”", "Grabar en «\(eventTitle)»"),
+                PublicUICopy.text("Record as separate call", "Grabar como llamada aparte"),
+                PublicUICopy.text("Dismiss", "Ignorar"),
+            ]
+        )
     }
 
     static func unmatched(provider: String) -> CallPromptCopy {

@@ -72,9 +72,10 @@ struct WorkspaceVisibility: Equatable {
     /// A connected calendar (Google, Microsoft): local sync, not the cloud.
     var hasCalendarAccount = false
 
-    var showsAccountCalendar: Bool { hasCloudAccount }
     var showsProjectSyncStatus: Bool { hasCloudAccount }
-    var showsCalendarSyncHealth: Bool { hasCalendarAccount }
+    func showsCalendarSyncHealth(syncing: Bool, failed: Bool) -> Bool {
+        hasCalendarAccount && (syncing || failed)
+    }
 }
 
 /// One row of the Recordings list: a recording or an imported transcript,
@@ -240,9 +241,9 @@ enum RecordingsBrowser {
     static func matches(_ row: RecordingRow, query: String) -> Bool {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return true }
-        if row.title.localizedCaseInsensitiveContains(trimmed) { return true }
-        if row.projectName?.localizedCaseInsensitiveContains(trimmed) == true { return true }
-        return row.people.contains { $0.localizedCaseInsensitiveContains(trimmed) }
+        if row.title.localizedStandardContains(trimmed) { return true }
+        if row.projectName?.localizedStandardContains(trimmed) == true { return true }
+        return row.people.contains { $0.localizedStandardContains(trimmed) }
     }
 
     /// Newest first, which is how a transcript list is read.
@@ -312,8 +313,8 @@ enum WorkspaceSearch {
         // calendar's first guess.
         results.meetings = meetings.filter { event in
             event.status != "cancelled"
-                && (event.title.localizedCaseInsensitiveContains(trimmed)
-                    || projectReference(event)?.localizedCaseInsensitiveContains(trimmed) == true)
+                && (event.title.localizedStandardContains(trimmed)
+                    || projectReference(event)?.localizedStandardContains(trimmed) == true)
         }.filter { seenMeetings.insert($0.dedupKey).inserted }
             .sorted { abs($0.startTs.timeIntervalSince(now)) < abs($1.startTs.timeIntervalSince(now)) }
             .prefix(meetingsLimit).map { event in
@@ -326,14 +327,14 @@ enum WorkspaceSearch {
                                              selection: .meeting(event.dedupKey))
             }
         results.projects = projects.filter { project in
-            project.name.localizedCaseInsensitiveContains(trimmed)
-                || project.aliases.contains { $0.text.localizedCaseInsensitiveContains(trimmed) }
+            project.name.localizedStandardContains(trimmed)
+                || project.aliases.contains { $0.text.localizedStandardContains(trimmed) }
         }.prefix(limit).map {
             WorkspaceSearchResult(id: "project-\($0.id)", title: $0.name, selection: .project($0.id))
         }
         results.people = people.filter { person in
-            person.name.localizedCaseInsensitiveContains(trimmed)
-                || person.emails.contains { $0.localizedCaseInsensitiveContains(trimmed) }
+            person.name.localizedStandardContains(trimmed)
+                || person.emails.contains { $0.localizedStandardContains(trimmed) }
         }.prefix(limit).map {
             WorkspaceSearchResult(id: "person-\($0.id)", title: $0.name,
                                   detail: $0.emails.first, selection: .person($0.id))
@@ -472,8 +473,7 @@ final class WorkspaceViewModel {
     /// Set when something asks for the caret in the toolbar search field: the
     /// shortcut, or restoring a Mac last left on the retired Search route.
     var pendingSearchFocus = false
-    var showAccountAgenda = false
-    var focusedAccountMeetingID: String?
+    var accountTask: AccountAgendaTask?
     struct EventDay: Identifiable { let id = UUID(); var day: Date }
     var newGoogleEvent: EventDay?
     var agendaDay: Date?

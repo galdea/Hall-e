@@ -1,10 +1,10 @@
 import Foundation
 
 enum CommunityLinks {
-    static let github = URL(string: "https://github.com/galdea/Hall-e")!
-    static let latestRelease = URL(string: "https://github.com/galdea/Hall-e/releases/latest")!
+    static let github = URL(string: "https://github.com/galdea/Imba-Context")!
+    static let latestRelease = URL(string: "https://github.com/galdea/Imba-Context/releases/latest")!
     // Replace only when the maintainer supplies a donation destination.
-    static let support = URL(string: "https://github.com/galdea/Hall-e#support")!
+    static let support = URL(string: "https://github.com/galdea/Imba-Context#support")!
 }
 
 /// Inline bilingual copy while shared localization catalogs are being edited separately.

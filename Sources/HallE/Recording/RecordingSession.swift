@@ -24,10 +24,20 @@ enum RecordingStopReason: String, Codable {
     case manual, scheduledEnd, sourceEnded, silencePrompt, recorderFinished, recorderFailed, sharedSessionEnded
 }
 
+/// Proposed link between an ad-hoc / WhatsApp recording and a scheduled
+/// calendar meeting when ImbaBrain wants explicit 1-click user confirmation.
+struct PendingScheduledMeetingLink: Codable, Equatable, Sendable {
+    var targetDedupKey: String
+    var targetTitle: String
+    var confidence: Double
+    var evidence: String
+    var evidenceSignals: [String]
+}
+
 /// Metadata for one recording, linked to a unified event and its Obsidian note.
 struct RecordingSession: Codable, Identifiable {
     let id: UUID
-    let eventDedupKey: String
+    var eventDedupKey: String
     /// Mutable because an ad hoc meeting is named after its recording starts
     /// (ADR 0009 §9); the dedup key it is filed under never changes.
     var eventTitle: String
@@ -125,6 +135,14 @@ struct RecordingSession: Codable, Identifiable {
     /// changes or tap stalls (e.g. `system-02.m4a`). Optional so older builds
     /// decode unchanged.
     var additionalSystemAudioSegments: [AudioTrackSegment]? = nil
+    /// Local capture event ID that originally backed this recording before it was
+    /// linked to a scheduled calendar meeting (`SessionEventLinkingService`).
+    var mergedFromLocalEventID: String? = nil
+    /// Preserves the unlinked local title and start time so 1-click Unlink can restore cleanly.
+    var originalUnlinkedTitle: String? = nil
+    var originalUnlinkedStartAt: Date? = nil
+    /// Set when ImbaBrain identifies a plausible nearby scheduled meeting that needs 1-click user confirmation.
+    var pendingScheduledMeetingLink: PendingScheduledMeetingLink? = nil
 
     /// The session states that it has no audio to read. Pure: it answers
     /// without touching the disk, so the passes that walk the whole library at
@@ -328,6 +346,10 @@ struct RecordingSession: Codable, Identifiable {
         recordingDurationSeconds = nil
         additionalMicSegments = nil
         additionalSystemAudioSegments = nil
+        mergedFromLocalEventID = nil
+        originalUnlinkedTitle = nil
+        originalUnlinkedStartAt = nil
+        pendingScheduledMeetingLink = nil
     }
 
     func save() { save(in: AppPaths.recordingsDir) }
