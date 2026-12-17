@@ -502,6 +502,12 @@ struct PopoverRootView: View {
                 // broken layout; fading the last few points says "more below"
                 // directly against opaque `Grafito.background`.
                 .mask(ScrollEdgeFade())
+            if (accountAgenda.account != nil && accountAgenda.features.mcpOAuth) || DebugFixtures.isActive {
+                AtlasHairline()
+            }
+            MCPClientStrip(placement: .calendar)
+                .padding(.horizontal, 14)
+                .padding(.vertical, ((accountAgenda.account != nil && accountAgenda.features.mcpOAuth) || DebugFixtures.isActive) ? 8 : 0)
         }
         .frame(width: 460, height: 620)
         .background(Atlas.background.ignoresSafeArea())

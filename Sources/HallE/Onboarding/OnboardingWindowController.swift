@@ -33,6 +33,7 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
     private var finished = false
 
     func windowWillClose(_ notification: Notification) {
+        if !finished { MCPSetupIntent.shared.selected = nil }
         window?.contentView = nil
         // Every way out of this window ends first run: closing it or choosing
         // "Explore first" must not make onboarding reappear at the next launch.
