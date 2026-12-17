@@ -16,6 +16,8 @@ People should be able to record a meeting once, find its transcript on their dev
 
 For changes that affect the iOS app or behavior shared with it, Codex, Gemini and Claude must run the relevant smoke checks on the owner's authorized physical iPhone whenever it is connected. Use the [iPhone QA checklist](ios/README.md#qa-en-un-iphone-físico) and coordinate one device-testing lane at a time. Verify the exact installed candidate before counting a result. Local Swift tests, simulator checks and an app launch are separate evidence; an unavailable phone, signing problem or unfinished interaction must be reported as not run, never as a pass. Keep Xcode installed on the development Mac; do not download a simulator just to substitute for device testing.
 
+Prefer the already-paired iPhone over Wi-Fi; verify the real transport and readiness, and fall back to USB with the same authorized iPhone if needed. Use the Pixel 7 as the default Android test device, not the owner's primary personal Android. For web changes that affect iOS, test in Safari on the physical iPhone. Use both when the change affects both platforms. The Dec 16 device-test round belongs to Gemini in Antigravity, not Codex. Keep device identifiers and pairing details local and out of version control.
+
 <!-- BEGIN MANAGED: github-actions-budget -->
 ## Verification and Actions spending
 

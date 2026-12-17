@@ -59,3 +59,12 @@ test('rejects GitHub failures and missing public download responses', async () =
   await assert.rejects(verifyPublishedDownloads(updated, (url, options) => options.method === 'HEAD'
     ? new Response(null, { status: 404 }) : request(url, options)), /Public download is unavailable/);
 });
+
+test('one Mac guide retains launch, trust and checksum information', () => {
+  assert.equal(html.match(/id="install-help"/g)?.length, 1);
+  assert.doesNotMatch(html, /id="first-launch-help"/);
+  const guide = html.match(/<dialog class="install-dialog"[^>]*>([\s\S]*?)<\/dialog>/)?.[1];
+  assert.match(guide, /Open Anyway/);
+  assert.match(guide, /not Apple-notarized/);
+  assert.match(guide, /checksums/);
+});

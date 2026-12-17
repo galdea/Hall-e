@@ -8,13 +8,13 @@
 
 **Made with cariño in Chile 🇨🇱**
 
-[Download](https://github.com/galdea/Hall-e/releases/latest) · [⭐ Star Imba-Context](https://github.com/galdea/Hall-e) · [☕ Buy us a coffee](#support) · [Report a bug](https://github.com/galdea/Hall-e/issues/new/choose)
+[Download](https://github.com/galdea/Imba-Context/releases/latest) · [⭐ Star Imba-Context](https://github.com/galdea/Imba-Context) · [☕ Buy us a coffee](#support) · [Report a bug](https://github.com/galdea/Imba-Context/issues/new/choose)
 
 </div>
 
 Imba-Context is an open-source meeting assistant for recording meetings, turning conversations into readable transcripts, and keeping work organized by project. The established macOS app now has a separate native **Windows preview**.
 
-**Windows 11 (Intel/AMD x64):** the current Windows edition is **preview 0.1.1**; download its installer from [the `win-v0.1.1` release](https://github.com/galdea/Hall-e/releases/tag/win-v0.1.1). It bundles the runtime and installs for your Windows account. See the [Windows installation guide, supported features, and unsigned-app guidance](windows/README.md). This initial edition includes recording, notes, projects, playback, transcription, and export; advanced Mac integrations are not included. The remaining guide below describes the macOS edition.
+**Windows 11 (Intel/AMD x64):** the current Windows edition is **preview 0.1.1**; download its installer from [the `win-v0.1.1` release](https://github.com/galdea/Imba-Context/releases/tag/win-v0.1.1). It bundles the runtime and installs for your Windows account. See the [Windows installation guide, supported features, and unsigned-app guidance](windows/README.md). This initial edition includes recording, notes, projects, playback, transcription, and export; advanced Mac integrations are not included. The remaining guide below describes the macOS edition.
 
 **Versions.** The macOS source in this repository builds **0.5.3** — the root `VERSION` file is the single source every build script, the Makefile and the release workflow read. Windows is at **preview 0.1.1**, and the Android companion at **0.2.0, version code 3**. The last candidate with a recorded validation run is macOS 0.5.0; see [downloadable macOS releases](docs/release.md).
 
@@ -22,7 +22,7 @@ The name borrows a little from **HAL**, from *2001: A Space Odyssey*, and a lot 
 
 ## Install, open, meet
 
-1. Download the **DMG** from [the latest release](https://github.com/galdea/Hall-e/releases/latest). Choose **arm64** for Apple silicon or **x86_64** for Intel; check **Apple menu → About This Mac**. Requires **macOS 14 or later**; capturing another app's audio requires **14.2+**.
+1. Download the **DMG** from [the latest release](https://github.com/galdea/Imba-Context/releases/latest). Choose **arm64** for Apple silicon or **x86_64** for Intel; check **Apple menu → About This Mac**. Requires **macOS 14 or later**; capturing another app's audio requires **14.2+**.
 2. Open the DMG, drag **Imba-Context** to **Applications**, eject the disk image, and try to open Imba-Context from Applications. A ZIP alternative is available too.
 3. If macOS says Apple cannot verify Imba-Context, close that message and open **System Settings → Privacy & Security**. Scroll to **Security**, click **Open Anyway** beside Imba-Context, authenticate with Touch ID or your Mac login password, then click **Open**. This approves Imba-Context specifically; do not disable Gatekeeper globally.
 4. Sign in to your Imba-Context account (or skip sign-in for local-only use), allow the microphone, and connect your calendars. With a Imba-Context account, finished recordings automatically transcribe in the cloud and sync across your devices; or choose **On this Mac (Apple Speech)** / your own API keys in **Settings → Transcription**. Setup can be resumed later.
@@ -91,14 +91,14 @@ To update or share Imba-Context, open **Settings → Support & updates → Check
 
 ### ☕ Buy us a coffee
 
-Imba-Context runs on curiosity, cariño, and probably too much coffee. **A donation link is coming soon.** Until then, [give the project a star ⭐](https://github.com/galdea/Hall-e), share it with a friend, or help squash a bug. Stars help people find us; coffee will help us keep building. No nag screens, no features behind donations.
+Imba-Context runs on curiosity, cariño, and probably too much coffee. **A donation link is coming soon.** Until then, [give the project a star ⭐](https://github.com/galdea/Imba-Context), share it with a friend, or help squash a bug. Stars help people find us; coffee will help us keep building. No nag screens, no features behind donations.
 
 ## Build with us
 
 Install Xcode with a Swift 6 toolchain, then:
 
 ```sh
-git clone https://github.com/galdea/Hall-e.git
+git clone https://github.com/galdea/Imba-Context.git
 cd Imba-Context
 make test
 make app

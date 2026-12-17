@@ -30,9 +30,9 @@ Borrador. Antes de publicar este texto, confirma las funciones y el comportamien
   Requiere macOS 14 o posterior. La transcripción en el dispositivo depende de la disponibilidad del idioma y del modelo en macOS. La disponibilidad del calendario depende de las cuentas configuradas en macOS.
 
 - **Palabras clave (menos de 100 bytes):** `agenda,grabadora de voz,transcripción,actas,proyectos,dictado,organización`
-- **URL de soporte:** https://github.com/galdea/Hall-e/issues/new/choose
+- **URL de soporte:** https://github.com/galdea/Imba-Context/issues/new/choose
 - **URL de marketing:** https://hall-e.pages.dev/
-- **URL de privacidad:** https://github.com/galdea/Hall-e/blob/main/PRIVACY.md
+- **URL de privacidad:** https://github.com/galdea/Imba-Context/blob/main/PRIVACY.md
 
 ## Recursos pendientes
 

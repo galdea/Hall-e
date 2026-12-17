@@ -1,4 +1,4 @@
-const repository = 'https://github.com/galdea/Hall-e';
+const repository = 'https://github.com/galdea/Imba-Context';
 const versionPattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 
 export function downloadTargets(mac, windows) {
@@ -63,7 +63,7 @@ export async function verifyPublishedDownloads(html, request = globalThis.fetch)
   const { targets } = validateDownloads(html);
   const releases = new Map();
   for (const tag of new Set(targets.map((target) => target.tag))) {
-    const response = await request(`https://api.github.com/repos/galdea/Hall-e/releases/tags/${tag}`, {
+    const response = await request(`https://api.github.com/repos/galdea/Imba-Context/releases/tags/${tag}`, {
       headers: { Accept: 'application/vnd.github+json' }, signal: AbortSignal.timeout(30_000),
     });
     if (!response.ok) throw new Error(`Cannot verify release ${tag}: HTTP ${response.status}.`);

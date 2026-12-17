@@ -30,9 +30,9 @@ Draft only. Confirm the final feature set and sandbox behavior on an installed A
   Requires macOS 14 or later. On-device transcription depends on macOS language and model availability. Calendar availability depends on accounts configured in macOS.
 
 - **Keywords (under 100 bytes):** `voice recorder,minutes,project planner,calendar,transcription,dictation,follow-ups`
-- **Support URL:** https://github.com/galdea/Hall-e/issues/new/choose
+- **Support URL:** https://github.com/galdea/Imba-Context/issues/new/choose
 - **Marketing URL:** https://hall-e.pages.dev/
-- **Privacy policy URL:** https://github.com/galdea/Hall-e/blob/main/PRIVACY.md
+- **Privacy policy URL:** https://github.com/galdea/Imba-Context/blob/main/PRIVACY.md
 
 ## Assets still required
 

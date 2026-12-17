@@ -59,7 +59,7 @@ requieren tu propia cuenta y autorización.
 Tell participants before recording. / Avisa a los participantes antes de grabar.
 
 Updates and help / Actualizaciones y ayuda:
-https://github.com/galdea/Hall-e/releases/latest
+https://github.com/galdea/Imba-Context/releases/latest
 README
 if [[ "$OUTPUT" != *-notarized.dmg ]]; then
   cat >> "$SOURCE/Start here - Comienza aquí.txt" <<'README'
