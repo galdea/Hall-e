@@ -7,7 +7,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { consumeStagingCode, ownerEmail } from "./staging-code.mjs";
 
-const origin = "https://halle-account-staging.gabriel-aldea.workers.dev";
+const origin = "https://imbacontext-account-staging.gabriel-aldea.workers.dev";
 assert.equal(process.env.HALLE_STAGE_ORIGIN, origin, "Explicit staging origin required");
 assert.ok(process.env.WRANGLER_BIN && process.env.HALLE_STAGE_CONFIG, "Set WRANGLER_BIN and HALLE_STAGE_CONFIG");
 const MiB = 1024 * 1024;

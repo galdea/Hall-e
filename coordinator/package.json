@@ -1,5 +1,5 @@
 {
-  "name": "halle-shared-session-coordinator",
+  "name": "imbacontext-shared-session-coordinator",
   "private": true,
   "type": "module",
   "scripts": {

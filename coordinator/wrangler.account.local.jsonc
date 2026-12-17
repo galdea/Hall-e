@@ -1,5 +1,5 @@
 {
-  "name": "halle-private-account-local",
+  "name": "imbacontext-private-account-local",
   "main": "src/account-worker.mjs",
   "compatibility_date": "2026-09-15",
   "compatibility_flags": ["nodejs_compat"],
@@ -9,12 +9,12 @@
   "d1_databases": [
     {
       "binding": "ACCOUNT_DB",
-      "database_name": "halle-private-local",
+      "database_name": "imbacontext-private-local",
       "database_id": "00000000-0000-4000-8000-000000000000"
     }
   ],
   "r2_buckets": [
-    { "binding": "ACCOUNT_AUDIO", "bucket_name": "halle-private-audio-local" }
+    { "binding": "ACCOUNT_AUDIO", "bucket_name": "imbacontext-private-audio-local" }
   ],
   "vars": { "ACCOUNT_RELAXED_LIMITS": "yes", "ACCOUNT_AUDIO_RETENTION_DAYS": "0" },
   "triggers": { "crons": ["* * * * *"] }

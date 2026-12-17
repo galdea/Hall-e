@@ -1,6 +1,6 @@
 # Imba-Context Staging
 
-Las compilaciones privadas de macOS y Android incluyen el origen `https://halle-account-staging.gabriel-aldea.workers.dev`. Este entorno usa dos identidades sintéticas y el flujo de correo y código de la aplicación. El buzón es un Worker accesible mediante un enlace privado entre servicios. Su lectura requiere acceso administrativo a la base D1 de staging.
+Las compilaciones privadas de macOS y Android incluyen el origen `https://imbacontext-account-staging.gabriel-aldea.workers.dev`. Este entorno usa dos identidades sintéticas y el flujo de correo y código de la aplicación. El buzón es un Worker accesible mediante un enlace privado entre servicios. Su lectura requiere acceso administrativo a la base D1 de staging.
 
 ## Probar con dos dispositivos
 

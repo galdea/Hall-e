@@ -1,6 +1,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "halle-shared-session-coordinator",
+  "name": "imbacontext-shared-session-coordinator",
   "main": "src/worker.mjs",
   "compatibility_date": "2026-09-15",
   "workers_dev": true,

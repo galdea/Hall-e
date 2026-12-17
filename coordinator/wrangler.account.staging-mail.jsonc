@@ -1,5 +1,5 @@
 {
-  "name": "halle-account-staging-mail",
+  "name": "imbacontext-account-staging-mail",
   "main": "src/staging-mailbox.mjs",
   "workers_dev": false,
   "account_id": "f98cd22e4bc305b68c12a8c383d6a61d",

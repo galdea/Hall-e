@@ -32,7 +32,7 @@ class NativeAccountInteropTest {
         val imported = JSONObject(File(fixtureFile.parentFile, "swift-import.json").readText())
         val origin = accountOrigin(fixture.getString("origin"))
         if (!fixture.has("certificate")) {
-            require(origin == "https://halle-account-staging.gabriel-aldea.workers.dev")
+            require(origin == "https://imbacontext-account-staging.gabriel-aldea.workers.dev")
             require(System.getenv("HALLE_STAGE_ORIGIN") == origin)
             runAccountStory(fixture, origin, imported)
             return

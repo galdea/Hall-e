@@ -9,12 +9,12 @@ import { fileURLToPath } from "node:url";
 import { createNativeMeeting, editFromAndroid, verifyFromMac } from "../test-support/native-clients.mjs";
 import { consumeStagingCode, ownerEmail, otherEmail } from "./staging-code.mjs";
 
-const origin = "https://halle-account-staging.gabriel-aldea.workers.dev";
+const origin = "https://imbacontext-account-staging.gabriel-aldea.workers.dev";
 assert.equal(process.env.HALLE_STAGE_ORIGIN, origin, "Explicit staging origin required");
 assert.ok(process.env.WRANGLER_BIN, "Set WRANGLER_BIN to the authorized CLI");
 assert.notEqual(process.env.NODE_TLS_REJECT_UNAUTHORIZED, "0", "System TLS verification must be enabled");
 const config = JSON.parse(await readFile(process.env.HALLE_STAGE_CONFIG, "utf8"));
-assert.equal(config.name, "halle-account-staging");
+assert.equal(config.name, "imbacontext-account-staging");
 assert.equal(config.vars.ACCOUNT_PUBLIC_ORIGIN, origin);
 assert.equal(config.d1_databases.find(d => d.binding === "ACCOUNT_DB")?.database_name, "halle-account-staging");
 

@@ -32,7 +32,7 @@
 // slice S4b and does not exist yet. It has to be added, with the per-provider rates and their
 // observation dates, before this configuration is deployed.
 {
-  "name": "halle-account",
+  "name": "imbacontext-account",
   "main": "src/account-worker.mjs",
   "compatibility_date": "2026-09-15",
   "compatibility_flags": ["nodejs_compat"],
@@ -46,7 +46,7 @@
   "d1_databases": [
     {
       "binding": "ACCOUNT_DB",
-      "database_name": "halle-account",
+      "database_name": "imbacontext-account",
       // PLACEHOLDER: the id of the production D1 created by the owner. Every
       // coordinator/account-*.sql file is applied to it in alphabetical order.
       "database_id": "PLACEHOLDER_D1_DATABASE_ID"
@@ -57,7 +57,7 @@
       "binding": "ACCOUNT_AUDIO",
       // The private production bucket named by ADR 0010, separate from the staging one.
       // It has to exist, and be private, before this configuration is deployed.
-      "bucket_name": "halle-account-audio"
+      "bucket_name": "imbacontext-account-audio"
     }
   ],
   // The staging mailbox Worker is not deployed to production, so there is no ACCOUNT_MAILER

@@ -1,5 +1,5 @@
 {
-  "name": "halle-account-staging",
+  "name": "imbacontext-account-staging",
   "main": "src/account-staging-worker.mjs",
   "workers_dev": true,
   "account_id": "f98cd22e4bc305b68c12a8c383d6a61d",
@@ -27,11 +27,11 @@
   "services": [
     {
       "binding": "ACCOUNT_MAILER",
-      "service": "halle-account-staging-mail"
+      "service": "imbacontext-account-staging-mail"
     }
   ],
   "vars": {
-    "ACCOUNT_PUBLIC_ORIGIN": "https://halle-account-staging.gabriel-aldea.workers.dev",
+    "ACCOUNT_PUBLIC_ORIGIN": "https://imbacontext-account-staging.gabriel-aldea.workers.dev",
     "ACCOUNT_STAGING_TESTER_EMAILS": "halle-owner@example.test,halle-other@example.test",
     "ACCOUNT_RELAXED_LIMITS": "yes",
     "ACCOUNT_STAGING_FIXTURE": "yes",

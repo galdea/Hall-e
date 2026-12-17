@@ -140,8 +140,8 @@ test("ADR 0010: local and staging carry the relaxing flag and production carries
   assert.deepEqual(production.triggers.crons, ["* * * * *"]);
   assert.deepEqual(staging.triggers.crons, ["* * * * *"]);
   assert.equal(production.d1_databases[0].binding, "ACCOUNT_DB");
-  assert.equal(production.d1_databases[0].database_name, "halle-account");
-  assert.deepEqual(production.r2_buckets, [{ binding: "ACCOUNT_AUDIO", bucket_name: "halle-account-audio" }]);
+  assert.equal(production.d1_databases[0].database_name, "imbacontext-account");
+  assert.deepEqual(production.r2_buckets, [{ binding: "ACCOUNT_AUDIO", bucket_name: "imbacontext-account-audio" }]);
 });
 
 test("ADR 0010: the production placeholders admit nobody and allow no provider as they stand", async (t) => {

@@ -1,0 +1,988 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Imba-Context — Arquitectura, Flujo Técnico, Ontología e ImbaBrain</title>
+<style>
+  :root {
+    --grafito-bg: #33353a;
+    --grafito-top: #3b3e44;
+    --grafito-ink: #eef0f3;
+    --grafito-muted: #c3c7ce;
+    --imba-blue-light: #60a5fa;
+    --imba-accent: #1d4ed8;
+    --imba-accent-soft: rgba(29, 78, 216, 0.08);
+    --paper: #f6f4f0;
+    --surface: #f1eee9;
+    --card: #ffffff;
+    --field: #eae7e1;
+    --ink: #1d1a17;
+    --secondary: #55524c;
+    --soft: #67635c;
+    --rule: rgba(29, 26, 23, 0.14);
+    --rule-soft: rgba(29, 26, 23, 0.09);
+    --rec-red: #ff4d4d;
+    --ok-green: #15803d;
+    --ok-bg: rgba(21, 128, 61, 0.09);
+    --warn-amber: #b45309;
+    --warn-bg: rgba(180, 83, 9, 0.09);
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  @page {
+    size: A4 landscape;
+    margin: 7mm;
+  }
+
+  html, body {
+    background: var(--paper);
+    color: var(--ink);
+    font-family: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font-size: 11px;
+    line-height: 1.38;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .sheet {
+    width: 283mm;
+    min-height: 195mm;
+    max-height: 196mm;
+    margin: 0 auto 10px auto;
+    background: var(--paper);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    overflow: hidden;
+  }
+
+  .page-break {
+    page-break-after: always;
+    break-after: page;
+  }
+
+  /* Grafito Brand Header */
+  .topbar {
+    background: linear-gradient(180deg, var(--grafito-top) 0%, var(--grafito-bg) 100%);
+    color: var(--grafito-ink);
+    border-radius: 10px;
+    padding: 9px 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    flex-shrink: 0;
+  }
+
+  .brand-left {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .brand-logo {
+    height: 22px;
+    width: auto;
+    display: block;
+    flex-shrink: 0;
+  }
+
+  .brand-divider {
+    width: 1px;
+    height: 22px;
+    background: rgba(238, 240, 243, 0.22);
+  }
+
+  .brand-title {
+    font-size: 13.5px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    color: var(--grafito-ink);
+  }
+
+  .brand-sub {
+    font-size: 10px;
+    color: var(--grafito-muted);
+    margin-top: 1px;
+  }
+
+  .meta-pills {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  .meta-chip {
+    background: #43464d;
+    color: var(--grafito-ink);
+    border-radius: 999px;
+    padding: 3px 9px;
+    font-size: 9.5px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+  }
+
+  .meta-chip .mono {
+    font-family: "Martian Mono", ui-monospace, SFMono-Regular, monospace;
+    font-size: 9px;
+    color: var(--imba-blue-light);
+  }
+
+  .dot-live {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #4ade80;
+    display: inline-block;
+  }
+
+  .dot-blue {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--imba-blue-light);
+    display: inline-block;
+  }
+
+  /* Sections & Cards (Atlas Claro) */
+  .card {
+    background: var(--card);
+    border: 1px solid var(--rule);
+    border-radius: 10px;
+    padding: 9px 12px;
+  }
+
+  .card-muted {
+    background: var(--surface);
+    border: 1px solid var(--rule-soft);
+    border-radius: 10px;
+    padding: 9px 12px;
+  }
+
+  .section-label {
+    font-size: 9.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--soft);
+    margin-bottom: 5px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .section-label .badge {
+    font-family: "Martian Mono", ui-monospace, monospace;
+    font-size: 8.5px;
+    font-weight: 500;
+    text-transform: none;
+    letter-spacing: 0;
+    background: var(--field);
+    color: var(--secondary);
+    padding: 1.5px 7px;
+    border-radius: 4px;
+  }
+
+  /* SVG Containers */
+  .diagram-wrap {
+    width: 100%;
+    overflow-x: auto;
+    background: var(--card);
+    border: 1px solid var(--rule);
+    border-radius: 10px;
+    padding: 6px 8px 4px 8px;
+  }
+
+  .diagram-wrap svg {
+    display: block;
+    width: 100%;
+    height: auto;
+  }
+
+  .mono {
+    font-family: "Martian Mono", ui-monospace, SFMono-Regular, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Plain-language table */
+  table.plain-map {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 10px;
+  }
+
+  table.plain-map th {
+    text-align: left;
+    font-size: 9px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--soft);
+    padding: 4px 7px;
+    border-bottom: 1px solid var(--rule);
+    background: var(--surface);
+  }
+
+  table.plain-map td {
+    padding: 4.5px 7px;
+    border-bottom: 1px solid var(--rule-soft);
+    vertical-align: top;
+    color: var(--ink);
+  }
+
+  table.plain-map tr:last-child td {
+    border-bottom: none;
+  }
+
+  .panel-name {
+    font-weight: 600;
+    color: var(--ink);
+    white-space: nowrap;
+  }
+
+  .panel-sub {
+    display: block;
+    font-size: 9px;
+    color: var(--soft);
+    font-weight: 400;
+  }
+
+  .pill {
+    display: inline-block;
+    padding: 1px 6px;
+    border-radius: 4px;
+    font-size: 8.8px;
+    font-weight: 600;
+    line-height: 1.4;
+  }
+
+  .pill-blue { background: var(--imba-accent-soft); color: var(--imba-accent); }
+  .pill-ok { background: var(--ok-bg); color: var(--ok-green); }
+  .pill-warn { background: var(--warn-bg); color: var(--warn-amber); }
+  .pill-muted { background: var(--field); color: var(--secondary); }
+
+  /* Page 2 grids */
+  .storage-grid {
+    display: grid;
+    grid-template-columns: 1.05fr 1fr 0.95fr;
+    gap: 8px;
+  }
+
+  .storage-col {
+    background: var(--card);
+    border: 1px solid var(--rule);
+    border-radius: 10px;
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .col-head {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding-bottom: 4px;
+    border-bottom: 1px solid var(--rule-soft);
+  }
+
+  .col-head h3 {
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--ink);
+  }
+
+  .col-head small {
+    font-size: 9px;
+    color: var(--soft);
+    display: block;
+    font-weight: 400;
+  }
+
+  .item-list {
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 9.8px;
+  }
+
+  .item-list li {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+
+  .item-list strong {
+    font-weight: 600;
+    color: var(--ink);
+  }
+
+  .item-list span {
+    color: var(--secondary);
+    font-size: 9.3px;
+  }
+
+  .file-chip {
+    font-family: "Martian Mono", ui-monospace, monospace;
+    font-size: 8.6px;
+    background: var(--surface);
+    border: 1px solid var(--rule-soft);
+    padding: 0.5px 4px;
+    border-radius: 3px;
+    color: var(--ink);
+  }
+
+  .brain-bottom {
+    display: grid;
+    grid-template-columns: 1.25fr 0.95fr;
+    gap: 8px;
+    flex: 1;
+  }
+
+  .metric-row {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 5px;
+    margin: 4px 0 6px 0;
+  }
+
+  .metric-box {
+    background: var(--surface);
+    border: 1px solid var(--rule-soft);
+    border-radius: 6px;
+    padding: 4px 6px;
+    text-align: center;
+  }
+
+  .metric-val {
+    font-family: "Martian Mono", ui-monospace, monospace;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--ink);
+    line-height: 1.15;
+  }
+
+  .metric-lbl {
+    font-size: 8.3px;
+    color: var(--soft);
+    margin-top: 1px;
+  }
+
+  .status-list {
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 4.5px;
+    font-size: 9.6px;
+  }
+
+  .status-list li {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    color: var(--secondary);
+  }
+
+  .status-list strong {
+    color: var(--ink);
+  }
+
+  .footer-bar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 8.8px;
+    color: var(--soft);
+    padding: 0 2px;
+    margin-top: auto;
+  }
+
+  @media print {
+    body { background: var(--paper); }
+    .sheet { margin: 0; width: 100%; max-height: none; height: 194mm; }
+  }
+</style>
+</head>
+<body>
+
+<!-- ==================== PÁGINA 1 ==================== -->
+<section class="sheet page-break">
+  <header class="topbar">
+    <div class="brand-left">
+      <svg class="brand-logo" viewBox="0 30 1000 342" fill="none" aria-hidden="true">
+        <path stroke="#eef0f3" stroke-width="24" stroke-linecap="round" stroke-linejoin="round" d="M79.17 313.03L79.15 218.66Q79.15 215.57 78.75 212.51L78.49 210.54Q78.26 208.76 77.16 207.33L76.92 207.02Q75.82 205.59 74.15 204.92L73.64 204.72Q71.86 204.01 69.94 203.92L49.84 202.98Q48.05 202.90 46.49 202.03L46.14 201.83Q44.58 200.96 43.89 199.31L43.71 198.88Q42.99 197.17 42.98 195.32L42.63 70.65"/>
+        <path stroke="#eef0f3" stroke-width="24" stroke-linecap="round" stroke-linejoin="round" d="M42.63 336.18L42.63 243.61"/>
+        <path stroke="#eef0f3" stroke-width="24" stroke-linecap="round" stroke-linejoin="round" d="M361.75 91.35L355.83 100.97Q350.98 108.84 346.47 116.91L274.92 244.91Q273.47 247.50 271.50 249.72L270.30 251.07Q269.09 252.43 267.40 253.12L266.94 253.31Q265.34 253.97 263.63 253.74L263.24 253.69Q261.53 253.47 260.14 252.44L259.72 252.13Q258.24 251.03 257.27 249.46L254.33 244.73Q251.13 239.57 248.33 234.19L181.07 104.85Q180.18 103.13 178.96 101.62L178.69 101.29Q177.47 99.78 175.84 98.73L173.54 97.26Q172.06 96.31 170.34 95.92L169.02 95.62Q168.24 95.45 167.47 95.67L167.31 95.71Q166.54 95.93 165.93 96.44L165.78 96.57Q165.15 97.10 164.84 97.86L164.30 99.21Q163.60 100.94 163.50 102.80L163.39 104.86Q163.22 108.07 163.22 111.28L163.22 337.39"/>
+        <path stroke="#eef0f3" stroke-width="24" stroke-linecap="round" stroke-linejoin="round" d="M198.54 334.96L199.19 329.79Q199.73 325.56 199.73 321.30L199.76 216.81"/>
+        <path stroke="#eef0f3" stroke-width="24" stroke-linecap="round" stroke-linejoin="round" d="M215.59 91.35L255.43 163.47Q258.40 168.85 261.48 174.17L263.68 177.97Q265.24 180.67 267.01 183.23L269.18 186.36"/>
+        <path stroke="#eef0f3" stroke-width="24" stroke-linecap="round" stroke-linejoin="round" d="M283.80 306.94L389.86 112.61Q392.30 108.13 395.21 103.95L397.06 101.29Q398.77 98.83 401.25 97.15L402.83 96.07Q404.27 95.09 405.98 94.73L407.29 94.44Q408.06 94.28 408.81 94.51L408.98 94.57Q409.73 94.80 410.21 95.43L410.98 96.44Q412.01 97.78 412.23 99.45L412.49 101.54Q412.89 104.62 412.89 107.72L412.91 336.18"/>
+        <path stroke="#eef0f3" stroke-width="24" stroke-linecap="round" stroke-linejoin="round" d="M377.59 313.03L377.59 216.81"/>
+        <path stroke="#eef0f3" stroke-width="24" stroke-linecap="round" stroke-linejoin="round" d="M656.52 143.73L657.03 137.49Q657.28 134.39 657.06 131.29L657.01 130.60Q656.79 127.50 656.32 124.43L655.30 117.74Q654.69 113.72 653.28 109.90L652.96 109.06Q651.55 105.24 649.44 101.76L647.81 99.05Q645.64 95.47 642.96 92.26L642.35 91.53Q639.68 88.33 636.36 85.80L635.56 85.19Q632.30 82.71 628.75 80.68L627.93 80.21Q624.40 78.19 620.57 76.81L619.72 76.50Q615.89 75.12 611.93 74.16L604.90 72.46Q595.90 70.28 586.67 69.63L580.23 69.17Q567.40 68.27 554.54 68.29L511.85 68.35Q508.82 68.35 505.87 69.04L504.06 69.46Q502.26 69.88 500.89 71.12L500.59 71.40Q499.22 72.64 498.55 74.36L498.36 74.86Q497.65 76.67 497.51 78.61L497.27 81.88Q496.96 86.15 496.96 90.43L496.96 310.86Q496.96 318.35 497.50 325.82L498.17 334.96"/>
+        <path stroke="#eef0f3" stroke-width="24" stroke-linecap="round" stroke-linejoin="round" d="M570.04 220.46L585.70 220.65Q591.93 220.72 598.05 221.88L603.54 222.92Q605.54 223.30 607.48 223.92L607.91 224.06Q609.85 224.68 611.66 225.61L612.07 225.81Q613.89 226.74 615.54 227.94L615.95 228.25Q617.64 229.48 619.14 230.94L621.27 233.03Q622.76 234.48 623.95 236.18L624.22 236.56Q625.41 238.26 626.25 240.16L626.91 241.68Q628.14 244.47 629.06 247.38L629.56 248.94Q630.20 250.95 630.47 253.04L630.54 253.50Q630.81 255.59 630.79 257.70L630.68 269.44Q630.65 272.53 629.97 275.54L629.81 276.25Q629.14 279.23 627.97 282.05L627.71 282.68Q626.54 285.49 624.84 288.02L624.46 288.59Q622.77 291.11 620.41 293.01L619.88 293.43Q617.52 295.33 614.75 296.57L612.10 297.76Q609.28 299.02 606.27 299.72L605.60 299.87Q602.59 300.57 599.51 300.81L592.16 301.38Q583.63 302.04 575.07 302.03L547.62 301.99Q544.56 301.99 541.56 301.39L538.81 300.84Q537.90 300.66 537.13 300.14L536.96 300.03Q536.19 299.51 535.72 298.71L535.05 297.56Q534.12 295.96 534.00 294.11L533.78 290.76Q533.50 286.51 533.50 282.25L533.51 117.52Q533.51 115.37 533.61 113.22L533.64 112.50Q533.73 110.60 534.30 108.78L534.47 108.24Q535.00 106.56 536.43 105.53L536.75 105.30Q538.18 104.26 539.93 104.01L540.65 103.90Q542.68 103.61 544.73 103.61L576.49 103.59Q581.74 103.59 586.94 104.31L590.27 104.78Q593.30 105.20 596.23 106.11L597.86 106.62Q599.80 107.22 601.62 108.13L602.03 108.33Q603.85 109.24 605.51 110.43L607.76 112.04Q609.42 113.23 610.81 114.73L611.12 115.06Q612.51 116.56 613.59 118.29L613.84 118.67Q614.92 120.40 615.69 122.29L616.33 123.85Q617.49 126.67 618.04 129.67L618.17 130.42Q618.73 133.48 618.90 136.59L619.06 139.55Q619.23 142.64 618.89 145.71L618.81 146.43Q618.48 149.47 617.51 152.37L616.32 155.91"/>
+        <path stroke="#eef0f3" stroke-width="24" stroke-linecap="round" stroke-linejoin="round" d="M568.82 185.14L594.34 185.20Q600.63 185.22 606.85 186.17L609.39 186.56Q614.45 187.33 619.36 188.80L621.45 189.42Q625.35 190.59 629.11 192.15L629.95 192.50Q633.71 194.06 637.08 196.34L637.92 196.91Q641.36 199.24 644.49 201.98L646.08 203.37Q648.44 205.44 650.35 207.93L650.77 208.49Q652.68 210.98 654.25 213.70L655.19 215.32Q657.25 218.88 658.89 222.64L660.55 226.43Q661.78 229.25 662.59 232.22L662.77 232.88Q663.58 235.85 664.00 238.90L665.23 247.78Q665.82 252.07 666.00 256.39L666.09 258.45Q666.23 261.68 666.03 264.90L665.99 265.62Q665.79 268.84 665.32 272.03L663.87 281.96Q663.42 285.01 662.66 288.00L662.49 288.67Q661.73 291.66 660.59 294.53L659.89 296.29Q658.38 300.07 656.40 303.63L655.94 304.45Q653.95 308.03 651.57 311.37L650.41 312.98Q648.55 315.59 646.34 317.92L645.82 318.47Q643.64 320.76 641.14 322.69L640.53 323.17Q638.09 325.06 635.44 326.64L634.85 326.99Q632.19 328.57 629.39 329.89L627.68 330.69Q623.99 332.43 620.13 333.75L619.27 334.05Q615.41 335.37 611.36 335.89L607.73 336.35Q601.45 337.16 595.12 337.19L555.45 337.41Q550.13 337.44 544.84 337.97L538.37 338.61"/>
+        <path stroke="#eef0f3" stroke-width="24" stroke-linecap="round" stroke-linejoin="round" d="M734.47 336.18L824.47 92.87Q825.52 90.03 826.84 87.30L827.60 85.73Q828.45 83.97 829.79 82.54L830.17 82.13Q831.42 80.79 833.11 80.10L833.53 79.93Q835.18 79.25 836.94 79.56L837.33 79.62Q839.09 79.93 840.47 81.07L840.83 81.37Q842.26 82.54 843.14 84.16L843.40 84.64Q844.33 86.35 844.94 88.20L886.72 215.59"/>
+        <path stroke="#eef0f3" stroke-width="24" stroke-linecap="round" stroke-linejoin="round" d="M779.54 315.47L788.09 289.00Q792.09 276.63 796.32 264.34L828.40 171.10Q830.40 165.30 832.18 159.43L834.35 152.25"/>
+        <path stroke="#eef0f3" stroke-width="24" stroke-linecap="round" stroke-linejoin="round" d="M918.39 315.47L916.41 308.24Q914.79 302.32 912.76 296.53L910.21 289.24Q909.59 287.47 908.51 285.94L908.26 285.59Q907.18 284.06 905.53 283.18L905.17 282.98Q903.52 282.10 901.66 281.91L899.69 281.71Q896.56 281.39 893.41 281.39L825.82 281.36"/>
+        <path stroke="#eef0f3" stroke-width="24" stroke-linecap="round" stroke-linejoin="round" d="M838.00 246.04L844.51 245.39Q849.84 244.86 855.19 244.86L907.12 244.85Q911.42 244.85 915.70 245.22L917.96 245.41Q920.94 245.67 923.77 246.65L925.41 247.21Q927.23 247.84 928.53 249.26L928.82 249.57Q930.12 250.99 930.95 252.73L931.18 253.22Q932.05 255.04 932.74 256.94L958.37 327.06Q959.43 329.95 960.69 332.75L962.24 336.18"/>
+        <path stroke="#eef0f3" stroke-width="24" stroke-linecap="round" stroke-linejoin="round" d="M878.20 95.01L917.17 215.59"/>
+        <circle cx="79.25" cy="133.33" r="14" fill="#60a5fa"/>
+        <circle cx="649.32" cy="167.58" r="14" fill="#60a5fa"/>
+        <circle cx="79.73" cy="338.23" r="14" fill="#60a5fa"/>
+        <circle cx="771.68" cy="338.26" r="14" fill="#60a5fa"/>
+        <circle cx="377.36" cy="339.55" r="14" fill="#60a5fa"/>
+      </svg>
+      <div class="brand-divider"></div>
+      <div>
+        <div class="brand-title">Arquitectura End-to-End · Flujo Real, Ontología e ImbaBrain</div>
+        <div class="brand-sub">Cómo viajan grabaciones, transcripciones, contexto de proyectos y permisos entre dispositivos, nube e IA</div>
+      </div>
+    </div>
+    <div class="meta-pills">
+      <span class="meta-chip"><span class="dot-live"></span> Prod <span class="mono">imbacontext-account (753f890d)</span></span>
+      <span class="meta-chip"><span class="dot-blue"></span> Staging <span class="mono">846a0a92 OK</span></span>
+      <span class="meta-chip">Página 1 / 2</span>
+    </div>
+  </header>
+
+  <div class="diagram-wrap">
+    <svg id="imba-e2e-svg" role="img" aria-labelledby="imba-e2e-title imba-e2e-desc" viewBox="0 0 1000 328" width="1000" height="328" style="min-width: 1000px;">
+      <title id="imba-e2e-title">Mapa técnico real de conexiones en Imba-Context</title>
+      <desc id="imba-e2e-desc">Flujo de datos desde las aplicaciones cliente hacia el servidor Cloudflare Worker, el motor ImbaBrain de dos capas, la ontología en D1 y la entrega hacia LLMs por MCP.</desc>
+      <defs>
+        <marker id="arr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#55524c"/>
+        </marker>
+        <marker id="arr-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#1d4ed8"/>
+        </marker>
+        <marker id="arr-soft" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#67635c"/>
+        </marker>
+      </defs>
+
+      <!-- ZONAS (z-order 1) -->
+      <rect x="8" y="8" width="232" height="272" rx="8" fill="rgba(29,26,23,0.02)" stroke="rgba(29,26,23,0.12)" stroke-width="1"/>
+      <rect x="20" y="2" width="164" height="14" rx="2" fill="#ffffff"/>
+      <text x="102" y="12" fill="#67635c" font-size="8" font-family="Martian Mono, monospace" font-weight="600" text-anchor="middle" letter-spacing="0.08em">DISPOSITIVOS Y FRONTENDS</text>
+
+      <rect x="268" y="8" width="444" height="272" rx="8" fill="rgba(29,26,23,0.02)" stroke="rgba(29,26,23,0.12)" stroke-width="1"/>
+      <rect x="280" y="2" width="212" height="14" rx="2" fill="#ffffff"/>
+      <text x="386" y="12" fill="#67635c" font-size="8" font-family="Martian Mono, monospace" font-weight="600" text-anchor="middle" letter-spacing="0.08em">NUBE PRIVADA · CLOUDFLARE</text>
+
+      <rect x="740" y="8" width="252" height="272" rx="8" fill="rgba(29,26,23,0.02)" stroke="rgba(29,26,23,0.12)" stroke-width="1"/>
+      <rect x="752" y="2" width="164" height="14" rx="2" fill="#ffffff"/>
+      <text x="834" y="12" fill="#67635c" font-size="8" font-family="Martian Mono, monospace" font-weight="600" text-anchor="middle" letter-spacing="0.08em">DATOS Y CLIENTES LLM</text>
+
+      <!-- CONECTORES ORTOGONALES (z-order 2, antes que los nodos) -->
+      <!-- Mac -> Worker (arriba) -->
+      <path d="M 224,72 H 264 Q 272,72 272,80 V 104 Q 272,112 280,112 H 296" fill="none" stroke="#1d4ed8" stroke-width="1.4" marker-end="url(#arr-blue)"/>
+      <!-- Móviles -> Worker (centro) -->
+      <line x1="224" y1="152" x2="296" y2="152" stroke="#55524c" stroke-width="1.2" marker-end="url(#arr)"/>
+      <!-- Windows -> Worker (abajo) -->
+      <path d="M 224,232 H 264 Q 272,232 272,224 V 192 Q 272,184 280,184 H 296" fill="none" stroke="#67635c" stroke-width="1.1" stroke-dasharray="4,3" marker-end="url(#arr-soft)"/>
+
+      <!-- Worker -> ImbaBrain (arriba) -->
+      <path d="M 468,120 H 484 Q 492,120 492,112 V 84 Q 492,76 500,76 H 516" fill="none" stroke="#1d4ed8" stroke-width="1.4" marker-end="url(#arr-blue)"/>
+      <!-- Worker -> Ontología (centro) -->
+      <line x1="468" y1="152" x2="516" y2="152" stroke="#55524c" stroke-width="1.2" marker-end="url(#arr)"/>
+      <!-- Worker -> OAuth/MCP (abajo) -->
+      <path d="M 468,184 H 484 Q 492,184 492,192 V 224 Q 492,232 500,232 H 516" fill="none" stroke="#55524c" stroke-width="1.2" marker-end="url(#arr)"/>
+
+      <!-- ImbaBrain -> Ontología (vertical) -->
+      <line x1="604" y1="108" x2="604" y2="120" stroke="#1d4ed8" stroke-width="1.2" marker-end="url(#arr-blue)"/>
+
+      <!-- ImbaBrain -> D1 (salta por arriba) -->
+      <path d="M 692,72 H 756" fill="none" stroke="#55524c" stroke-width="1.2" marker-end="url(#arr)"/>
+      <!-- Ontología -> D1 (entra por izquierda de D1) -->
+      <path d="M 692,152 H 712 Q 720,152 720,144 V 96 Q 720,88 728,88 H 756" fill="none" stroke="#55524c" stroke-width="1.2" marker-end="url(#arr)"/>
+      <!-- Ontología -> Contexto v2 (hacia la derecha abajo) -->
+      <path d="M 692,164 H 716 Q 724,164 724,172 V 224 Q 724,232 732,232 H 756" fill="none" stroke="#1d4ed8" stroke-width="1.4" marker-end="url(#arr-blue)"/>
+      <!-- MCP -> Contexto v2 / LLMs -->
+      <path d="M 692,248 H 756" fill="none" stroke="#1d4ed8" stroke-width="1.4" marker-end="url(#arr-blue)"/>
+
+      <!-- D1 -> Contexto v2 (lectura vertical dentro de columna derecha) -->
+      <line x1="868" y1="112" x2="868" y2="196" stroke="#55524c" stroke-width="1.2" stroke-dasharray="4,3" marker-end="url(#arr-soft)"/>
+
+      <!-- Etiquetas sobre máscaras opacas -->
+      <rect x="234" y="138" width="52" height="12" rx="2" fill="#f6f4f0"/>
+      <text x="260" y="147" fill="#55524c" font-size="7" font-family="Martian Mono, monospace" text-anchor="middle">HTTPS + TEXT</text>
+
+      <rect x="472" y="138" width="42" height="12" rx="2" fill="#f6f4f0"/>
+      <text x="493" y="147" fill="#55524c" font-size="7" font-family="Martian Mono, monospace" text-anchor="middle">REGLAS</text>
+
+      <rect x="698" y="58" width="46" height="12" rx="2" fill="#f6f4f0"/>
+      <text x="721" y="67" fill="#55524c" font-size="7" font-family="Martian Mono, monospace" text-anchor="middle">GUARDA</text>
+
+      <rect x="698" y="234" width="46" height="12" rx="2" fill="#f6f4f0"/>
+      <text x="721" y="243" fill="#1d4ed8" font-size="7" font-family="Martian Mono, monospace" font-weight="600" text-anchor="middle">MCP V2</text>
+
+      <rect x="838" y="146" width="60" height="12" rx="2" fill="#f6f4f0"/>
+      <text x="868" y="155" fill="#67635c" font-size="7" font-family="Martian Mono, monospace" text-anchor="middle">SOLO LECTURA</text>
+
+      <!-- NODOS (z-order 3) -->
+      <!-- N1: macOS App -->
+      <rect x="24" y="40" width="200" height="64" rx="6" fill="#ffffff"/>
+      <rect x="24" y="40" width="200" height="64" rx="6" fill="#ffffff" stroke="#1d1a17" stroke-width="1.2"/>
+      <!-- Icono Laptop + Punto Grabación -->
+      <g transform="translate(36, 54)" aria-hidden="true">
+        <rect x="2" y="2" width="22" height="15" rx="2" fill="#f1eee9" stroke="#1d1a17" stroke-width="1.4"/>
+        <line x1="0" y1="20" x2="26" y2="20" stroke="#1d1a17" stroke-width="1.8" stroke-linecap="round"/>
+        <circle cx="20" cy="6" r="3" fill="#ff4d4d"/>
+      </g>
+      <text x="72" y="62" fill="#1d1a17" font-size="11.5" font-weight="600">App Mac (Atlas + Menú)</text>
+      <text x="72" y="76" fill="#55524c" font-size="9">Graba audio local, pasa a</text>
+      <text x="72" y="88" fill="#55524c" font-size="9">texto y escribe .md local</text>
+
+      <!-- N2: iPhone + Android -->
+      <rect x="24" y="120" width="200" height="64" rx="6" fill="#ffffff"/>
+      <rect x="24" y="120" width="200" height="64" rx="6" fill="#ffffff" stroke="#1d1a17" stroke-width="1.2"/>
+      <!-- Icono Móvil -->
+      <g transform="translate(38, 134)" aria-hidden="true">
+        <rect x="4" y="0" width="16" height="26" rx="3" fill="#f1eee9" stroke="#1d1a17" stroke-width="1.4"/>
+        <line x1="9" y1="22" x2="15" y2="22" stroke="#1d1a17" stroke-width="1.4" stroke-linecap="round"/>
+        <circle cx="12" cy="8" r="2.2" fill="#1d4ed8"/>
+      </g>
+      <text x="72" y="142" fill="#1d1a17" font-size="11.5" font-weight="600">iPhone &amp; Android</text>
+      <text x="72" y="156" fill="#55524c" font-size="9">Graban local, envían texto</text>
+      <text x="72" y="168" fill="#55524c" font-size="9">y confirman tramos/proyectos</text>
+
+      <!-- N3: Windows -->
+      <rect x="24" y="200" width="200" height="64" rx="6" fill="#ffffff"/>
+      <rect x="24" y="200" width="200" height="64" rx="6" fill="#ffffff" stroke="rgba(29,26,23,0.45)" stroke-width="1.1"/>
+      <!-- Icono Ventana Windows -->
+      <g transform="translate(38, 214)" aria-hidden="true">
+        <rect x="2" y="2" width="9" height="9" rx="1" fill="#eae7e1" stroke="#55524c" stroke-width="1.2"/>
+        <rect x="13" y="2" width="9" height="9" rx="1" fill="#eae7e1" stroke="#55524c" stroke-width="1.2"/>
+        <rect x="2" y="13" width="9" height="9" rx="1" fill="#eae7e1" stroke="#55524c" stroke-width="1.2"/>
+        <rect x="13" y="13" width="9" height="9" rx="1" fill="#eae7e1" stroke="#55524c" stroke-width="1.2"/>
+      </g>
+      <text x="72" y="222" fill="#1d1a17" font-size="11.5" font-weight="600">App Windows (Preview)</text>
+      <text x="72" y="236" fill="#55524c" font-size="9">Agenda, proyectos en red y</text>
+      <text x="72" y="248" fill="#55524c" font-size="9">lectura segura de contexto</text>
+
+      <!-- N4: Cloudflare Worker (Focal 1) -->
+      <rect x="296" y="96" width="172" height="112" rx="8" fill="#ffffff"/>
+      <rect x="296" y="96" width="172" height="112" rx="8" fill="rgba(29,78,216,0.06)" stroke="#1d4ed8" stroke-width="1.6"/>
+      <!-- Logo Cloudflare estilizado + Escudo -->
+      <g transform="translate(308, 108)" aria-hidden="true">
+        <path d="M18 16H7a4.5 4.5 0 0 1-.4-9 6 6 0 0 1 11.5 1.3A3.8 3.8 0 0 1 18 16Z" fill="#1d4ed8" opacity="0.16" stroke="#1d4ed8" stroke-width="1.4" stroke-linejoin="round"/>
+      </g>
+      <rect x="336" y="108" width="84" height="14" rx="2" fill="#1d4ed8"/>
+      <text x="378" y="118" fill="#ffffff" font-size="7.5" font-family="Martian Mono, monospace" font-weight="600" text-anchor="middle">PUERTA DE ENTRADA</text>
+      <text x="382" y="140" fill="#1d1a17" font-size="11" font-weight="700" text-anchor="middle">imbacontext-account</text>
+      <text x="382" y="154" fill="#55524c" font-size="8.8" text-anchor="middle">Autentica Google y tokens,</text>
+      <text x="382" y="166" fill="#55524c" font-size="8.8" text-anchor="middle">controla quién puede ver qué</text>
+      <text x="382" y="178" fill="#55524c" font-size="8.8" text-anchor="middle">y enruta texto sin guardar audio</text>
+      <text x="382" y="196" fill="#1d4ed8" font-size="7.2" font-family="Martian Mono, monospace" text-anchor="middle">imbacontext-account (.workers.dev)</text>
+
+      <!-- N5: ImbaBrain (Focal 2) -->
+      <rect x="516" y="40" width="176" height="68" rx="6" fill="#ffffff"/>
+      <rect x="516" y="40" width="176" height="68" rx="6" fill="rgba(29,78,216,0.06)" stroke="#1d4ed8" stroke-width="1.6"/>
+      <!-- Icono Cerebro / Red Neuronal -->
+      <g transform="translate(526, 52)" aria-hidden="true">
+        <circle cx="11" cy="11" r="9" fill="#1d4ed8" opacity="0.14" stroke="#1d4ed8" stroke-width="1.4"/>
+        <circle cx="8" cy="9" r="1.5" fill="#1d4ed8"/>
+        <circle cx="14" cy="9" r="1.5" fill="#1d4ed8"/>
+        <circle cx="11" cy="14" r="1.5" fill="#1d4ed8"/>
+        <line x1="8" y1="9" x2="14" y2="9" stroke="#1d4ed8" stroke-width="1"/>
+        <line x1="8" y1="9" x2="11" y2="14" stroke="#1d4ed8" stroke-width="1"/>
+        <line x1="14" y1="9" x2="11" y2="14" stroke="#1d4ed8" stroke-width="1"/>
+      </g>
+      <text x="554" y="59" fill="#1d1a17" font-size="11.5" font-weight="700">ImbaBrain (2 Capas)</text>
+      <text x="554" y="73" fill="#55524c" font-size="8.8">Capa 1: Mistral Small</text>
+      <text x="554" y="85" fill="#55524c" font-size="8.8">Capa 2: Gemini 2.5 Flash</text>
+      <text x="554" y="98" fill="#1d4ed8" font-size="8" font-family="Martian Mono, monospace">Extrae y audita citas</text>
+
+      <!-- N6: Ontología y Permisos -->
+      <rect x="516" y="120" width="176" height="68" rx="6" fill="#ffffff"/>
+      <rect x="516" y="120" width="176" height="68" rx="6" fill="#ffffff" stroke="#1d1a17" stroke-width="1.2"/>
+      <!-- Icono Grafo Ontología -->
+      <g transform="translate(526, 134)" aria-hidden="true">
+        <circle cx="5" cy="14" r="3" fill="#f1eee9" stroke="#1d1a17" stroke-width="1.3"/>
+        <circle cx="17" cy="6" r="3" fill="#60a5fa" stroke="#1d1a17" stroke-width="1.3"/>
+        <circle cx="17" cy="20" r="3" fill="#f1eee9" stroke="#1d1a17" stroke-width="1.3"/>
+        <line x1="7.5" y1="12.5" x2="14.5" y2="7.5" stroke="#1d1a17" stroke-width="1.2"/>
+        <line x1="7.5" y1="15.5" x2="14.5" y2="18.5" stroke="#1d1a17" stroke-width="1.2"/>
+      </g>
+      <text x="554" y="140" fill="#1d1a17" font-size="11.5" font-weight="600">Ontología y Reglas</text>
+      <text x="554" y="154" fill="#55524c" font-size="8.8">Proyectos, Personas,</text>
+      <text x="554" y="166" fill="#55524c" font-size="8.8">Tareas, Decisiones, Roles</text>
+      <text x="554" y="178" fill="#67635c" font-size="8" font-family="Martian Mono, monospace">Aislamiento + Guest</text>
+
+      <!-- N7: MCP + OAuth 2.1 -->
+      <rect x="516" y="204" width="176" height="64" rx="6" fill="#ffffff"/>
+      <rect x="516" y="204" width="176" height="64" rx="6" fill="#ffffff" stroke="#1d1a17" stroke-width="1.2"/>
+      <!-- Icono Enchufe MCP / Llave -->
+      <g transform="translate(526, 218)" aria-hidden="true">
+        <rect x="2" y="4" width="18" height="14" rx="3" fill="#f1eee9" stroke="#1d1a17" stroke-width="1.3"/>
+        <circle cx="8" cy="11" r="1.8" fill="#1d4ed8"/>
+        <circle cx="14" cy="11" r="1.8" fill="#1d4ed8"/>
+      </g>
+      <text x="554" y="224" fill="#1d1a17" font-size="11.5" font-weight="600">Servidor MCP + OAuth</text>
+      <text x="554" y="238" fill="#55524c" font-size="8.8">Protocolo 2025-11-25 con</text>
+      <text x="554" y="250" fill="#55524c" font-size="8.8">tokens PKCE por app IA</text>
+      <text x="554" y="261" fill="#67635c" font-size="8" font-family="Martian Mono, monospace">/mcp · read / write</text>
+
+      <!-- N8: Cloudflare D1 -->
+      <rect x="756" y="40" width="220" height="72" rx="6" fill="#ffffff"/>
+      <rect x="756" y="40" width="220" height="72" rx="6" fill="#f1eee9" stroke="#1d1a17" stroke-width="1.2"/>
+      <!-- Icono Base de Datos D1 -->
+      <g transform="translate(768, 54)" aria-hidden="true">
+        <ellipse cx="11" cy="5" rx="9" ry="3.5" fill="#ffffff" stroke="#1d1a17" stroke-width="1.3"/>
+        <path d="M2 5v14c0 1.9 4 3.5 9 3.5s9-1.6 9-3.5V5" fill="#ffffff" stroke="#1d1a17" stroke-width="1.3"/>
+        <path d="M2 12c0 1.9 4 3.5 9 3.5s9-1.6 9-3.5" fill="none" stroke="#1d1a17" stroke-width="1.1"/>
+      </g>
+      <text x="798" y="60" fill="#1d1a17" font-size="11.5" font-weight="700">Base de Datos D1 (Nube)</text>
+      <text x="798" y="74" fill="#55524c" font-size="8.8">53.04 MB · 94 reuniones · 24 proy.</text>
+      <text x="798" y="86" fill="#55524c" font-size="8.8">Guarda textos, hallazgos y grafo</text>
+      <text x="798" y="99" fill="#67635c" font-size="7.8" font-family="Martian Mono, monospace">Misma D1 para halle → imba</text>
+
+      <!-- N9: Clientes LLM (Claude, Codex, Antigravity, Cursor) -->
+      <rect x="756" y="196" width="220" height="72" rx="6" fill="#ffffff"/>
+      <rect x="756" y="196" width="220" height="72" rx="6" fill="#ffffff" stroke="#1d4ed8" stroke-width="1.4"/>
+      <!-- Icono Chispas LLM -->
+      <g transform="translate(768, 210)" aria-hidden="true">
+        <path d="M11 1l2.4 6.6L20 10l-6.6 2.4L11 19l-2.4-6.6L2 10l6.6-2.4Z" fill="#60a5fa" stroke="#1d4ed8" stroke-width="1.2" stroke-linejoin="round"/>
+      </g>
+      <text x="798" y="216" fill="#1d1a17" font-size="11.5" font-weight="700">LLMs vía MCP (Contexto v2)</text>
+      <text x="798" y="230" fill="#55524c" font-size="8.8">Claude · Codex · Cursor · Agy</text>
+      <text x="798" y="242" fill="#55524c" font-size="8.8">YAML + XML + MD + JSON v2</text>
+      <text x="798" y="255" fill="#1d4ed8" font-size="8" font-family="Martian Mono, monospace">imba.project_context.v2</text>
+
+      <!-- LEYENDA INFERIOR DENTRO DEL VIEWBOX -->
+      <g transform="translate(16, 294)" aria-hidden="true">
+        <line x1="0" y1="8" x2="22" y2="8" stroke="#1d4ed8" stroke-width="1.6" marker-end="url(#arr-blue)"/>
+        <text x="28" y="11" fill="#55524c" font-size="8.5">Flujo principal (análisis y entrega MCP)</text>
+        <line x1="250" y1="8" x2="272" y2="8" stroke="#55524c" stroke-width="1.2" marker-end="url(#arr)"/>
+        <text x="278" y="11" fill="#55524c" font-size="8.5">Persistencia y reglas de acceso</text>
+        <line x1="468" y1="8" x2="490" y2="8" stroke="#67635c" stroke-width="1.1" stroke-dasharray="4,3" marker-end="url(#arr-soft)"/>
+        <text x="496" y="11" fill="#55524c" font-size="8.5">Lectura segura / vista previa</text>
+        <rect x="676" y="2" width="12" height="12" rx="2" fill="rgba(29,78,216,0.08)" stroke="#1d4ed8" stroke-width="1.4"/>
+        <text x="694" y="11" fill="#1d4ed8" font-size="8.5" font-weight="600">Núcleo crítico (orquestación y entrada)</text>
+      </g>
+    </svg>
+  </div>
+
+  <!-- Tabla de Frontend -> Backend en lenguaje llano -->
+  <div class="card" style="flex: 1; display: flex; flex-direction: column;">
+    <div class="section-label">
+      <span>Qué hace cada parte de la interfaz (Frontend) y qué implica su conexión al servidor (en lenguaje llano)</span>
+      <span class="badge">Sin jerga técnica opaca</span>
+    </div>
+    <table class="plain-map">
+      <thead>
+        <tr>
+          <th style="width: 19%;">Panel / Pantalla</th>
+          <th style="width: 28%;">Qué haces ahí como usuario</th>
+          <th style="width: 53%;">A qué se conecta en el servidor y qué pasa realmente por detrás</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><span class="panel-name">Menú y Grabadora Mac</span><span class="panel-sub">Popover Día/Semana/Mes + Micrófono</span></td>
+          <td>Grabas reuniones, miras tu calendario y ves el estado de transcripción.</td>
+          <td><strong>Solo envía texto ya transcrito</strong>, junto con hora de inicio y reuniones del calendario al Worker (<span class="mono">imbacontext-account</span>; <span class="mono">halle-account</span> sigue vivo durante el cutover). Tu audio <span class="mono">.m4a</span> se queda en el Mac.</td>
+        </tr>
+        <tr>
+          <td><span class="panel-name">Workspace Atlas (Mac)</span><span class="panel-sub">Mapa, Catálogo, Ficha y Alta guiada</span></td>
+          <td>Organizas proyectos, invitas equipo, editas resúmenes y revisas conocimiento.</td>
+          <td>Se conecta al <strong>directorio privado de proyectos y ontología</strong> en la nube: sincroniza fichas, personas, roles, tareas y decisiones, y oculta automáticamente datos confidenciales si alguien entra como invitado (<span class="mono">guest</span>).</td>
+        </tr>
+        <tr>
+          <td><span class="panel-name">Tarjeta de Revisión ImbaBrain</span><span class="panel-sub">Pendientes post-reunión en Mac</span></td>
+          <td>Apruebas, corriges o descartas tareas, decisiones y segmentos dudosos.</td>
+          <td>Dispara y consulta el <strong>motor de 2 IAs</strong>: primero Mistral extrae compromisos; luego Gemini revisa tramos ambiguos. Nada se vuelve "verdad oficial" del proyecto hasta que tú lo confirmas aquí (o queda guardado como borrador).</td>
+        </tr>
+        <tr>
+          <td><span class="panel-name">Panel Conexión MCP (Mac)</span><span class="panel-sub">Claude, Codex, Antigravity, Cursor</span></td>
+          <td>Das clic en conectar para que tus IAs lean el contexto de tus proyectos.</td>
+          <td>Abre un <strong>permiso OAuth seguro</strong> (cada app recibe su propia llave revocable, sin compartir contraseñas). Por defecto solo da permiso de lectura; escribir tareas o decisiones requiere activación explícita del dueño.</td>
+        </tr>
+        <tr>
+          <td><span class="panel-name">Apps iPhone y Android</span><span class="panel-sub">Grabación móvil + Bandeja compartida</span></td>
+          <td>Grabas desde el teléfono, subes transcripción y confirmas segmentos de reunión.</td>
+          <td>Respaldan texto y sincronizan lo que te compartieron. En Android ya quedó corregido que confirmar un segmento <strong>solo asigna ese fragmento</strong> y borra cachés al revocar. <em>QA físico:</em> iPhone 12 bloqueado por SDK iOS 26.2 faltante (<span class="mono">0xe8008012</span>); Pixel 7 desconectado.</td>
+        </tr>
+        <tr>
+          <td><span class="panel-name">App Windows (Preview)</span><span class="panel-sub">Cuenta y Proyectos compartidos</span></td>
+          <td>Inicias sesión y revisas proyectos compartidos y resúmenes.</td>
+          <td>Lee tus reuniones y el paquete estructurado v2 del proyecto en la nube, respetando si los proyectos compartidos están habilitados o no en tu cuenta.</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <footer class="footer-bar">
+    <span>Imba-Context · Sistema de diseño Grafito / Atlas · Reporte Técnico Verificado</span>
+    <span>Página 1 de 2 · Topología y Contrato Frontend–Backend</span>
+  </footer>
+</section>
+
+<!-- ==================== PÁGINA 2 ==================== -->
+<section class="sheet">
+  <header class="topbar">
+    <div class="brand-left">
+      <svg class="brand-logo" viewBox="0 30 1000 342" fill="none" aria-hidden="true">
+        <path stroke="#eef0f3" stroke-width="24" stroke-linecap="round" stroke-linejoin="round" d="M79.17 313.03L79.15 218.66Q79.15 215.57 78.75 212.51L78.49 210.54Q78.26 208.76 77.16 207.33L76.92 207.02Q75.82 205.59 74.15 204.92L73.64 204.72Q71.86 204.01 69.94 203.92L49.84 202.98Q48.05 202.90 46.49 202.03L46.14 201.83Q44.58 200.96 43.89 199.31L43.71 198.88Q42.99 197.17 42.98 195.32L42.63 70.65"/>
+        <path stroke="#eef0f3" stroke-width="24" stroke-linecap="round" stroke-linejoin="round" d="M42.63 336.18L42.63 243.61"/>
+        <path stroke="#eef0f3" stroke-width="24" stroke-linecap="round" stroke-linejoin="round" d="M361.75 91.35L355.83 100.97Q350.98 108.84 346.47 116.91L274.92 244.91Q273.47 247.50 271.50 249.72L270.30 251.07Q269.09 252.43 267.40 253.12L266.94 253.31Q265.34 253.97 263.63 253.74L263.24 253.69Q261.53 253.47 260.14 252.44L259.72 252.13Q258.24 251.03 257.27 249.46L254.33 244.73Q251.13 239.57 248.33 234.19L181.07 104.85Q180.18 103.13 178.96 101.62L178.69 101.29Q177.47 99.78 175.84 98.73L173.54 97.26Q172.06 96.31 170.34 95.92L169.02 95.62Q168.24 95.45 167.47 95.67L167.31 95.71Q166.54 95.93 165.93 96.44L165.78 96.57Q165.15 97.10 164.84 97.86L164.30 99.21Q163.60 100.94 163.50 102.80L163.39 104.86Q163.22 108.07 163.22 111.28L163.22 337.39"/>
+        <path stroke="#eef0f3" stroke-width="24" stroke-linecap="round" stroke-linejoin="round" d="M198.54 334.96L199.19 329.79Q199.73 325.56 199.73 321.30L199.76 216.81"/>
+        <path stroke="#eef0f3" stroke-width="24" stroke-linecap="round" stroke-linejoin="round" d="M215.59 91.35L255.43 163.47Q258.40 168.85 261.48 174.17L263.68 177.97Q265.24 180.67 267.01 183.23L269.18 186.36"/>
+        <path stroke="#eef0f3" stroke-width="24" stroke-linecap="round" stroke-linejoin="round" d="M283.80 306.94L389.86 112.61Q392.30 108.13 395.21 103.95L397.06 101.29Q398.77 98.83 401.25 97.15L402.83 96.07Q404.27 95.09 405.98 94.73L407.29 94.44Q408.06 94.28 408.81 94.51L408.98 94.57Q409.73 94.80 410.21 95.43L410.98 96.44Q412.01 97.78 412.23 99.45L412.49 101.54Q412.89 104.62 412.89 107.72L412.91 336.18"/>
+        <path stroke="#eef0f3" stroke-width="24" stroke-linecap="round" stroke-linejoin="round" d="M377.59 313.03L377.59 216.81"/>
+        <path stroke="#eef0f3" stroke-width="24" stroke-linecap="round" stroke-linejoin="round" d="M656.52 143.73L657.03 137.49Q657.28 134.39 657.06 131.29L657.01 130.60Q656.79 127.50 656.32 124.43L655.30 117.74Q654.69 113.72 653.28 109.90L652.96 109.06Q651.55 105.24 649.44 101.76L647.81 99.05Q645.64 95.47 642.96 92.26L642.35 91.53Q639.68 88.33 636.36 85.80L635.56 85.19Q632.30 82.71 628.75 80.68L627.93 80.21Q624.40 78.19 620.57 76.81L619.72 76.50Q615.89 75.12 611.93 74.16L604.90 72.46Q595.90 70.28 586.67 69.63L580.23 69.17Q567.40 68.27 554.54 68.29L511.85 68.35Q508.82 68.35 505.87 69.04L504.06 69.46Q502.26 69.88 500.89 71.12L500.59 71.40Q499.22 72.64 498.55 74.36L498.36 74.86Q497.65 76.67 497.51 78.61L497.27 81.88Q496.96 86.15 496.96 90.43L496.96 310.86Q496.96 318.35 497.50 325.82L498.17 334.96"/>
+        <path stroke="#eef0f3" stroke-width="24" stroke-linecap="round" stroke-linejoin="round" d="M570.04 220.46L585.70 220.65Q591.93 220.72 598.05 221.88L603.54 222.92Q605.54 223.30 607.48 223.92L607.91 224.06Q609.85 224.68 611.66 225.61L612.07 225.81Q613.89 226.74 615.54 227.94L615.95 228.25Q617.64 229.48 619.14 230.94L621.27 233.03Q622.76 234.48 623.95 236.18L624.22 236.56Q625.41 238.26 626.25 240.16L626.91 241.68Q628.14 244.47 629.06 247.38L629.56 248.94Q630.20 250.95 630.47 253.04L630.54 253.50Q630.81 255.59 630.79 257.70L630.68 269.44Q630.65 272.53 629.97 275.54L629.81 276.25Q629.14 279.23 627.97 282.05L627.71 282.68Q626.54 285.49 624.84 288.02L624.46 288.59Q622.77 291.11 620.41 293.01L619.88 293.43Q617.52 295.33 614.75 296.57L612.10 297.76Q609.28 299.02 606.27 299.72L605.60 299.87Q602.59 300.57 599.51 300.81L592.16 301.38Q583.63 302.04 575.07 302.03L547.62 301.99Q544.56 301.99 541.56 301.39L538.81 300.84Q537.90 300.66 537.13 300.14L536.96 300.03Q536.19 299.51 535.72 298.71L535.05 297.56Q534.12 295.96 534.00 294.11L533.78 290.76Q533.50 286.51 533.50 282.25L533.51 117.52Q533.51 115.37 533.61 113.22L533.64 112.50Q533.73 110.60 534.30 108.78L534.47 108.24Q535.00 106.56 536.43 105.53L536.75 105.30Q538.18 104.26 539.93 104.01L540.65 103.90Q542.68 103.61 544.73 103.61L576.49 103.59Q581.74 103.59 586.94 104.31L590.27 104.78Q593.30 105.20 596.23 106.11L597.86 106.62Q599.80 107.22 601.62 108.13L602.03 108.33Q603.85 109.24 605.51 110.43L607.76 112.04Q609.42 113.23 610.81 114.73L611.12 115.06Q612.51 116.56 613.59 118.29L613.84 118.67Q614.92 120.40 615.69 122.29L616.33 123.85Q617.49 126.67 618.04 129.67L618.17 130.42Q618.73 133.48 618.90 136.59L619.06 139.55Q619.23 142.64 618.89 145.71L618.81 146.43Q618.48 149.47 617.51 152.37L616.32 155.91"/>
+        <path stroke="#eef0f3" stroke-width="24" stroke-linecap="round" stroke-linejoin="round" d="M568.82 185.14L594.34 185.20Q600.63 185.22 606.85 186.17L609.39 186.56Q614.45 187.33 619.36 188.80L621.45 189.42Q625.35 190.59 629.11 192.15L629.95 192.50Q633.71 194.06 637.08 196.34L637.92 196.91Q641.36 199.24 644.49 201.98L646.08 203.37Q648.44 205.44 650.35 207.93L650.77 208.49Q652.68 210.98 654.25 213.70L655.19 215.32Q657.25 218.88 658.89 222.64L660.55 226.43Q661.78 229.25 662.59 232.22L662.77 232.88Q663.58 235.85 664.00 238.90L665.23 247.78Q665.82 252.07 666.00 256.39L666.09 258.45Q666.23 261.68 666.03 264.90L665.99 265.62Q665.79 268.84 665.32 272.03L663.87 281.96Q663.42 285.01 662.66 288.00L662.49 288.67Q661.73 291.66 660.59 294.53L659.89 296.29Q658.38 300.07 656.40 303.63L655.94 304.45Q653.95 308.03 651.57 311.37L650.41 312.98Q648.55 315.59 646.34 317.92L645.82 318.47Q643.64 320.76 641.14 322.69L640.53 323.17Q638.09 325.06 635.44 326.64L634.85 326.99Q632.19 328.57 629.39 329.89L627.68 330.69Q623.99 332.43 620.13 333.75L619.27 334.05Q615.41 335.37 611.36 335.89L607.73 336.35Q601.45 337.16 595.12 337.19L555.45 337.41Q550.13 337.44 544.84 337.97L538.37 338.61"/>
+        <path stroke="#eef0f3" stroke-width="24" stroke-linecap="round" stroke-linejoin="round" d="M734.47 336.18L824.47 92.87Q825.52 90.03 826.84 87.30L827.60 85.73Q828.45 83.97 829.79 82.54L830.17 82.13Q831.42 80.79 833.11 80.10L833.53 79.93Q835.18 79.25 836.94 79.56L837.33 79.62Q839.09 79.93 840.47 81.07L840.83 81.37Q842.26 82.54 843.14 84.16L843.40 84.64Q844.33 86.35 844.94 88.20L886.72 215.59"/>
+        <path stroke="#eef0f3" stroke-width="24" stroke-linecap="round" stroke-linejoin="round" d="M779.54 315.47L788.09 289.00Q792.09 276.63 796.32 264.34L828.40 171.10Q830.40 165.30 832.18 159.43L834.35 152.25"/>
+        <path stroke="#eef0f3" stroke-width="24" stroke-linecap="round" stroke-linejoin="round" d="M918.39 315.47L916.41 308.24Q914.79 302.32 912.76 296.53L910.21 289.24Q909.59 287.47 908.51 285.94L908.26 285.59Q907.18 284.06 905.53 283.18L905.17 282.98Q903.52 282.10 901.66 281.91L899.69 281.71Q896.56 281.39 893.41 281.39L825.82 281.36"/>
+        <path stroke="#eef0f3" stroke-width="24" stroke-linecap="round" stroke-linejoin="round" d="M838.00 246.04L844.51 245.39Q849.84 244.86 855.19 244.86L907.12 244.85Q911.42 244.85 915.70 245.22L917.96 245.41Q920.94 245.67 923.77 246.65L925.41 247.21Q927.23 247.84 928.53 249.26L928.82 249.57Q930.12 250.99 930.95 252.73L931.18 253.22Q932.05 255.04 932.74 256.94L958.37 327.06Q959.43 329.95 960.69 332.75L962.24 336.18"/>
+        <path stroke="#eef0f3" stroke-width="24" stroke-linecap="round" stroke-linejoin="round" d="M878.20 95.01L917.17 215.59"/>
+        <circle cx="79.25" cy="133.33" r="14" fill="#60a5fa"/>
+        <circle cx="649.32" cy="167.58" r="14" fill="#60a5fa"/>
+        <circle cx="79.73" cy="338.23" r="14" fill="#60a5fa"/>
+        <circle cx="771.68" cy="338.26" r="14" fill="#60a5fa"/>
+        <circle cx="377.36" cy="339.55" r="14" fill="#60a5fa"/>
+      </svg>
+      <div class="brand-divider"></div>
+      <div>
+        <div class="brand-title">Almacenamiento, Archivos de Salida y Radiografía Real de ImbaBrain</div>
+        <div class="brand-sub">Dónde vive cada archivo, cómo funciona el pipeline de 2 IAs + Ontología y qué ocurre hoy en producción</div>
+      </div>
+    </div>
+    <div class="meta-pills">
+      <span class="meta-chip"><span class="dot-blue"></span> Capa 1: <span class="mono">mistral-small-latest</span></span>
+      <span class="meta-chip"><span class="dot-blue"></span> Capa 2: <span class="mono">gemini-2.5-flash</span></span>
+      <span class="meta-chip">Página 2 / 2</span>
+    </div>
+  </header>
+
+  <!-- 3 columnas de almacenamiento y archivos de salida -->
+  <div class="storage-grid">
+    <div class="storage-col">
+      <div class="col-head">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z" fill="#f1eee9" stroke="#1d1a17" stroke-width="1.6"/>
+        </svg>
+        <div>
+          <h3>1. Local en tu Dispositivo</h3>
+          <small>Privado, bajo tu control (sin subir audio en piloto)</small>
+        </div>
+      </div>
+      <ul class="item-list">
+        <li>
+          <strong>Audio original y caché local</strong>
+          <span>Grabaciones <span class="file-chip">.m4a</span> en <span class="file-chip">Application Support/Hall-e/</span> y SQLite <span class="file-chip">halle.sqlite</span>.</span>
+        </li>
+        <li>
+          <strong>Notas y bóveda Markdown (Mac)</strong>
+          <span>Notas de reunión <span class="file-chip">MEETINGS/*.md</span> y resúmenes de proyecto <span class="file-chip">PROJECT.md</span> en tu bóveda Obsidian.</span>
+        </li>
+        <li>
+          <strong>Estado ImbaBrain y directorio</strong>
+          <span>Rastreador <span class="file-chip">imba-brain-analyzed.json</span>, <span class="file-chip">aliases.json</span>, <span class="file-chip">people.json</span> y <span class="file-chip">user-rules.json</span>.</span>
+        </li>
+        <li>
+          <strong>Caché móvil revocable</strong>
+          <span>Segmentos locales por reunión en Android que se borran al revocar acceso o eliminar reunión.</span>
+        </li>
+      </ul>
+    </div>
+
+    <div class="storage-col">
+      <div class="col-head">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <ellipse cx="12" cy="6" rx="8" ry="3" fill="#f1eee9" stroke="#1d1a17" stroke-width="1.6"/>
+          <path d="M4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6" fill="none" stroke="#1d1a17" stroke-width="1.6"/>
+          <path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3" fill="none" stroke="#1d1a17" stroke-width="1.3"/>
+        </svg>
+        <div>
+          <h3>2. Nube Cloudflare D1 (SQLite)</h3>
+          <small>Worker <span class="mono">imbacontext-account</span> · D1 53.04 MB compartida</small>
+        </div>
+      </div>
+      <ul class="item-list">
+        <li>
+          <strong>Transcripciones portables</strong>
+          <span>Texto UTF-8 y tiempos por palabra en <span class="file-chip">account_transcript_archives</span> (88 archivadas) + reuniones (94).</span>
+        </li>
+        <li>
+          <strong>Ontología del proyecto</strong>
+          <span>Tablas <span class="file-chip">account_projects</span>, <span class="file-chip">account_project_cards</span>, <span class="file-chip">account_people</span>, <span class="file-chip">project_tasks</span>, <span class="file-chip">project_decisions</span> e <span class="file-chip">imba_context_items</span>.</span>
+        </li>
+        <li>
+          <strong>Hallazgos de ImbaBrain</strong>
+          <span>Segmentos (<span class="file-chip">meeting_topic_segments</span>), hallazgos en revisión (<span class="file-chip">meeting_findings</span>) y borradores (<span class="file-chip">imba_context_revisions</span>).</span>
+        </li>
+        <li>
+          <strong>Seguridad y acceso</strong>
+          <span>Membresías, invitaciones, historial permitido (<span class="mono">from_join</span>) y tokens OAuth PKCE.</span>
+        </li>
+      </ul>
+    </div>
+
+    <div class="storage-col">
+      <div class="col-head">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <path d="M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2Z" fill="rgba(29,78,216,0.14)" stroke="#1d4ed8" stroke-width="1.5" stroke-linejoin="round"/>
+        </svg>
+        <div>
+          <h3>3. Salida para LLMs (MCP v2)</h3>
+          <small>Formato híbrido optimizado para lectura IA</small>
+        </div>
+      </div>
+      <ul class="item-list">
+        <li>
+          <strong>Cápsula de texto (para el LLM)</strong>
+          <span>Cabecera <span class="file-chip">YAML</span> (conteos) + <span class="file-chip">Markdown</span> compacto con IDs tipados (<span class="mono">[TASK:id]</span>, <span class="mono">[DEC:id]</span>) y aristas.</span>
+        </li>
+        <li>
+          <strong>Fronteras XML anti-inyección</strong>
+          <span>Bloques <span class="file-chip">&lt;project_capsule&gt;</span>, <span class="file-chip">&lt;active_state&gt;</span> y <span class="file-chip">&lt;untrusted_evidence&gt;</span> escapando etiquetas de transcripciones.</span>
+        </li>
+        <li>
+          <strong>Canal estructurado (para Apps)</strong>
+          <span>JSON tipado <span class="file-chip">structuredContent</span> (<span class="mono">imba.project_context.v2</span>) unificado para Mac, iOS, Android y Windows.</span>
+        </li>
+        <li>
+          <strong>Lectura progresiva bajo demanda</strong>
+          <span>Índice general → Cápsula del proyecto → Recursos <span class="file-chip">imba://...</span> y transcripciones paginadas.</span>
+        </li>
+      </ul>
+    </div>
+  </div>
+
+  <!-- Diagrama SVG 2: Flujo interno de ImbaBrain -->
+  <div class="diagram-wrap" style="padding: 5px 8px 3px 8px;">
+    <svg id="imbabrain-flow-svg" role="img" aria-labelledby="imbabrain-flow-title imbabrain-flow-desc" viewBox="0 0 1000 132" width="1000" height="132" style="min-width: 1000px;">
+      <title id="imbabrain-flow-title">Flujo interno de ImbaBrain y promoción a la Ontología</title>
+      <desc id="imbabrain-flow-desc">Pipeline de cinco pasos desde la transcripción hasta la ontología verificada usando Mistral Small, reglas deterministas, Gemini 2.5 Flash y revisión humana.</desc>
+      <defs>
+        <marker id="b-arr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+          <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#55524c"/>
+        </marker>
+        <marker id="b-arr-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+          <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#1d4ed8"/>
+        </marker>
+      </defs>
+
+      <!-- Conectores horizontales -->
+      <line x1="184" y1="62" x2="212" y2="62" stroke="#1d4ed8" stroke-width="1.4" marker-end="url(#b-arr-blue)"/>
+      <line x1="384" y1="62" x2="412" y2="62" stroke="#55524c" stroke-width="1.2" marker-end="url(#b-arr)"/>
+      <line x1="584" y1="62" x2="612" y2="62" stroke="#1d4ed8" stroke-width="1.4" marker-end="url(#b-arr-blue)"/>
+      <line x1="784" y1="62" x2="812" y2="62" stroke="#55524c" stroke-width="1.2" marker-end="url(#b-arr)"/>
+
+      <!-- Paso 1 -->
+      <rect x="12" y="16" width="172" height="92" rx="6" fill="#ffffff" stroke="#1d1a17" stroke-width="1.1"/>
+      <rect x="22" y="24" width="48" height="13" rx="2" fill="#eae7e1"/>
+      <text x="46" y="33" fill="#55524c" font-size="7.5" font-family="Martian Mono, monospace" font-weight="600" text-anchor="middle">1. ENTRADA</text>
+      <text x="22" y="54" fill="#1d1a17" font-size="10.5" font-weight="700">Texto + Calendario</text>
+      <text x="22" y="68" fill="#55524c" font-size="8.6">Transcripción en bloques de</text>
+      <text x="22" y="80" fill="#55524c" font-size="8.6">14k car., hora y reuniones</text>
+      <text x="22" y="96" fill="#67635c" font-size="7.8" font-family="Martian Mono, monospace">Timeout cliente: 120s</text>
+
+      <!-- Paso 2: Capa 1 Mistral (Focal) -->
+      <rect x="212" y="16" width="172" height="92" rx="6" fill="rgba(29,78,216,0.06)" stroke="#1d4ed8" stroke-width="1.5"/>
+      <rect x="222" y="24" width="66" height="13" rx="2" fill="#1d4ed8"/>
+      <text x="255" y="33" fill="#ffffff" font-size="7.5" font-family="Martian Mono, monospace" font-weight="600" text-anchor="middle">2. CAPA 1 IA</text>
+      <text x="222" y="54" fill="#1d1a17" font-size="10.5" font-weight="700">Mistral Small Latest</text>
+      <text x="222" y="68" fill="#55524c" font-size="8.6">Separa temas, hablantes,</text>
+      <text x="222" y="80" fill="#55524c" font-size="8.6">tareas, decisiones e ideas</text>
+      <text x="222" y="96" fill="#1d4ed8" font-size="7.8" font-family="Martian Mono, monospace">api.mistral.ai/v1 · 75s máx</text>
+
+      <!-- Paso 3: Reglas Deterministas -->
+      <rect x="412" y="16" width="172" height="92" rx="6" fill="#ffffff" stroke="#1d1a17" stroke-width="1.1"/>
+      <rect x="422" y="24" width="70" height="13" rx="2" fill="#eae7e1"/>
+      <text x="457" y="33" fill="#55524c" font-size="7.5" font-family="Martian Mono, monospace" font-weight="600" text-anchor="middle">3. FILTRO DURO</text>
+      <text x="422" y="54" fill="#1d1a17" font-size="10.5" font-weight="700">Verificación de Citas</text>
+      <text x="422" y="68" fill="#55524c" font-size="8.6">Exige cita literal, detecta</text>
+      <text x="422" y="80" fill="#55524c" font-size="8.6">condicionales ("si es que")</text>
+      <text x="422" y="96" fill="#67635c" font-size="7.8" font-family="Martian Mono, monospace">Retiene lo dudoso en D1</text>
+
+      <!-- Paso 4: Capa 2 Gemini (Focal) -->
+      <rect x="612" y="16" width="172" height="92" rx="6" fill="rgba(29,78,216,0.06)" stroke="#1d4ed8" stroke-width="1.5"/>
+      <rect x="622" y="24" width="66" height="13" rx="2" fill="#1d4ed8"/>
+      <text x="655" y="33" fill="#ffffff" font-size="7.5" font-family="Martian Mono, monospace" font-weight="600" text-anchor="middle">4. CAPA 2 IA</text>
+      <text x="622" y="54" fill="#1d1a17" font-size="10.5" font-weight="700">Gemini 2.5 Flash</text>
+      <text x="622" y="68" fill="#55524c" font-size="8.6">Audita hasta 5 tramos</text>
+      <text x="622" y="80" fill="#55524c" font-size="8.6">ambiguos y contradicciones</text>
+      <text x="622" y="96" fill="#1d4ed8" font-size="7.8" font-family="Martian Mono, monospace">Revisión aislada · 25s cap</text>
+
+      <!-- Paso 5: Revisión y Ontología -->
+      <rect x="812" y="16" width="176" height="92" rx="6" fill="#f1eee9" stroke="#1d1a17" stroke-width="1.2"/>
+      <rect x="822" y="24" width="76" height="13" rx="2" fill="#1d1a17"/>
+      <text x="860" y="33" fill="#ffffff" font-size="7.5" font-family="Martian Mono, monospace" font-weight="600" text-anchor="middle">5. ONTOLOGÍA</text>
+      <text x="822" y="54" fill="#1d1a17" font-size="10.5" font-weight="700">Confirmación → Grafo</text>
+      <text x="822" y="68" fill="#55524c" font-size="8.6">Tu aprobación promueve</text>
+      <text x="822" y="80" fill="#55524c" font-size="8.6">tareas, decisiones y enlaces</text>
+      <text x="822" y="96" fill="#15803d" font-size="7.8" font-family="Martian Mono, monospace">Disponible vía MCP v2</text>
+    </svg>
+  </div>
+
+  <!-- Radiografía real de ImbaBrain + Ontología en producción -->
+  <div class="brain-bottom">
+    <div class="card">
+      <div class="section-label">
+        <span>Radiografía Real de ImbaBrain en Producción (<span class="mono">imbacontext-account</span> / <span class="mono">halle-account</span>)</span>
+        <span class="badge">Staging 846a0a92 OK · D1 hoy</span>
+      </div>
+      <div class="metric-row">
+        <div class="metric-box"><div class="metric-val">24</div><div class="metric-lbl">Proyectos</div></div>
+        <div class="metric-box"><div class="metric-val">94 / 88</div><div class="metric-lbl">Reuniones / Textos</div></div>
+        <div class="metric-box"><div class="metric-val">3 / 6</div><div class="metric-lbl">Segmentos / Hallazgos</div></div>
+        <div class="metric-box"><div class="metric-val">0 / 0</div><div class="metric-lbl">Tareas / Decisiones</div></div>
+        <div class="metric-box"><div class="metric-val">0 / 0</div><div class="metric-lbl">Rev. Gemini / Items v2</div></div>
+      </div>
+      <ul class="status-list">
+        <li>
+          <span class="pill pill-ok">ACTIVA</span>
+          <span><strong>Capa 1 (<span class="mono">mistral-small-latest</span>):</strong> Clave <span class="mono">ACCOUNT_CONTEXT_LLM_KEY</span> cargada. Ya generó 3 segmentos y 6 hallazgos en D1, pero antes fallaba por timeout de 20s en Mac y reuniones sin sincronizar.</span>
+        </li>
+        <li>
+          <span class="pill pill-warn">ACTIVADA HOY</span>
+          <span><strong>Capa 2 (<span class="mono">gemini-2.5-flash</span>):</strong> Antes no corría porque el Worker piloto no reenviaba <span class="mono">IMBA_GEMINI_API_KEY</span> (<span class="mono">0</span> rev.). Activa en <span class="mono">halle-account</span> (<span class="mono">89e6711d</span>); falta cargar los 6 secretos y callback Google en <span class="mono">imbacontext-account</span> (<span class="mono">753f890d</span>).</span>
+        </li>
+        <li>
+          <span class="pill pill-blue">POR COMPROBAR</span>
+          <span><strong>Staging verificado / Prod pendiente:</strong> <span class="mono">imbacontext-account-staging</span> pasó MCP + Ontología + Bundle v2 (<span class="mono">ok:true</span>). Falta 1 reunión real con Google en prod para confirmar cuota Mistral/Gemini.</span>
+        </li>
+      </ul>
+    </div>
+
+    <div class="card-muted">
+      <div class="section-label">
+        <span>Cómo funciona la Ontología y qué quedó blindado hoy</span>
+        <span class="badge">Aislamiento y trazabilidad</span>
+      </div>
+      <ul class="status-list">
+        <li>
+          <span class="pill pill-muted">GRAFO</span>
+          <span><strong>Entidades separadas:</strong> Evidencia técnica (<span class="mono">technical_evidence</span>), decisiones técnicas (<span class="mono">technical_decisions</span>) y entrevistas (<span class="mono">stakeholder_interviews</span> nunca se marcan como implementadas).</span>
+        </li>
+        <li>
+          <span class="pill pill-muted">TRAZABLE</span>
+          <span><strong>Lazos explícitos:</strong> Cada tarea/decisión guarda <span class="mono">supersedes</span>, <span class="mono">addresses</span>, <span class="mono">blocks</span> y cita exacta (<span class="mono">mtg_...@seg_...</span>).</span>
+        </li>
+        <li>
+          <span class="pill pill-ok">BLINDADO</span>
+          <span><strong>Fugas cerradas hoy:</strong> Eliminada la mezcla de hallazgos entre proyectos, ocultos los hablantes de reuniones no compartidas, protegida la vista <span class="mono">guest</span>, reparado el bucle infinito en Mac y migrada D1 sin reconstrucciones destructivas.</span>
+        </li>
+      </ul>
+    </div>
+  </div>
+
+  <footer class="footer-bar">
+    <span>Imba-Context · Cloudflare: imbacontext-account-staging (846a0a92) + imbacontext-account (753f890d) + halle-account (89e6711d)</span>
+    <span>Página 2 de 2 · Almacenamiento, ImbaBrain y Ontología</span>
+  </footer>
+</section>
+
+</body>
+</html>
