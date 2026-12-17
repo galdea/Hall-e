@@ -23,6 +23,8 @@
 //   ACCOUNT_RESEND_KEY             only if Resend is the chosen sender (ADR 0010 decision 2)
 //   ACCOUNT_DEEPGRAM_KEY           only for an allowed provider
 //   ACCOUNT_SPEECHMATICS_KEY       only for an allowed provider
+//   ACCOUNT_CONTEXT_LLM_KEY        optional Layer 1 context analysis key (OpenAI-compatible / Mistral)
+//   IMBA_GEMINI_API_KEY            optional Layer 2 Gemini Decisions audit key (fallback: GEMINI_API_KEY)
 // The registered Google and Microsoft redirect must both be ACCOUNT_PUBLIC_ORIGIN +
 // /account/v1/auth/browser/callback: one callback URL serves every provider.
 //
@@ -89,10 +91,21 @@
     // ADR 0012 slice S6a. Public read-only transcript links are off unless the operator sets
     // "on"; they also need ACCOUNT_PUBLIC_ORIGIN. Off makes /s/* and the owner routes 404.
     // "ACCOUNT_SHARE_LINKS": "on",
-    // ADR 0012 slice S7a. The hosted MCP endpoint at /mcp, reached with an agent token the
-    // signed-in app mints. Off unless the operator sets "on"; then /mcp and the
-    // agent-token routes answer 404.
+    // ADR 0012 slice S7a. The hosted MCP endpoint at /mcp, reached with an agent token or
+    // OAuth bearer token. Off unless the operator sets "on"; otherwise /mcp and the
+    // agent-token routes answer 404. Set ACCOUNT_CONTEXT_MCP to "on" to expose Imba-Context
+    // project/task/decision tools, resources, and prompts over /mcp.
     // "ACCOUNT_MCP": "on",
+    // "ACCOUNT_CONTEXT_MCP": "on",
+    // "ACCOUNT_CONTEXT_MCP_WRITE": "off",
+    // ImbaBrain context engine defaults (non-secret vars; API keys live in Wrangler secrets above).
+    // "ACCOUNT_CONTEXT_LLM_BASE_URL": "https://api.mistral.ai/v1",
+    // "ACCOUNT_CONTEXT_LLM_MODEL": "mistral-small-latest",
+    // "IMBA_GEMINI_DECISIONS_ENABLED": "on",
+    // "IMBA_GEMINI_DECISIONS_MODEL": "gemini-2.5-flash",
+    // "IMBA_PLANNER_ENABLED": "on",
+    // "IMBA_SYNC_ENABLED": "on",
+    // "IMBA_PUBLICATION_ENABLED": "on",
     // ADR 0012 revision 3 P1. Meeting photos need the R2 binding; where it exists they are on
     // unless the operator sets "off". ACCOUNT_PHOTO_BYTES_PER_OWNER caps one owner's photos
     // (default 268435456, 256 MiB); each photo is at most 4 MiB and each meeting keeps 50.

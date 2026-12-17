@@ -73,6 +73,11 @@ export default {
       ACCOUNT_ANDROID_PACKAGE: env.ACCOUNT_ANDROID_PACKAGE,
       ACCOUNT_ANDROID_CERT_SHA256: env.ACCOUNT_ANDROID_CERT_SHA256,
       ACCOUNT_ARCHIVE_BYTES_PER_OWNER: env.ACCOUNT_ARCHIVE_BYTES_PER_OWNER,
+      ACCOUNT_MCP: env.ACCOUNT_MCP,
+      ACCOUNT_CONTEXT_MCP: env.ACCOUNT_CONTEXT_MCP,
+      IMBA_PLANNER_ENABLED: env.IMBA_PLANNER_ENABLED,
+      IMBA_SYNC_ENABLED: env.IMBA_SYNC_ENABLED,
+      IMBA_PUBLICATION_ENABLED: env.IMBA_PUBLICATION_ENABLED,
     };
     try {
       const route = new URL(request.url).pathname;
@@ -82,7 +87,8 @@ export default {
       if (route.startsWith('/calendar-sync/') || route === '/account/v1/calendar-sync' || route.startsWith('/account/v1/calendar-sync/'))
         return await calendarAccess(request,calendars,ctx);
       const path = new URL(request.url).pathname;
-      const principal = path === '/mcp' ? await agentTokenFor(request, base) : await authenticate(request, base);
+      const isMcpEndpoint = path === '/mcp' || path === '/mcp/';
+      const principal = isMcpEndpoint ? await agentTokenFor(request, base) : await authenticate(request, base);
       const isOwner = principal && await env.ACCOUNT_DB.prepare(
         'SELECT user_id FROM account_emails WHERE email=? AND user_id=?'
       ).bind(owner, principal.userId).first();
@@ -92,23 +98,16 @@ export default {
       // Existing public share URLs remain reachable. Only the owner can mint or manage them.
       if (!isOwner) base.ACCOUNT_ARCHIVE_BYTES_PER_OWNER = '8388608';
       if (isOwner || path.startsWith('/s/')) base.ACCOUNT_SHARE_LINKS = env.ACCOUNT_SHARE_LINKS;
-      // Public MCP OAuth discovery, registration, and PKCE endpoints must see ACCOUNT_MCP without
-      // exposing ACCOUNT_CONTEXT_MCP_WRITE (which remains owner-only on authenticated routes).
-      const isMcpOAuthPublic = path === '/.well-known/oauth-protected-resource'
-        || path === '/.well-known/oauth-protected-resource/mcp'
-        || path === '/.well-known/oauth-authorization-server'
-        || path === '/oauth/register'
-        || path === '/oauth/authorize'
-        || path === '/oauth/authorize/poll'
-        || path === '/oauth/token'
-        || path === '/oauth/revoke';
-      if (isMcpOAuthPublic || (path === '/mcp' && !principal)) base.ACCOUNT_MCP = env.ACCOUNT_MCP;
+      // Owner-only write / LLM / Gemini bindings stay isolated from non-owner members.
       if (isOwner) Object.assign(base, {
-        ACCOUNT_MCP: env.ACCOUNT_MCP, ACCOUNT_CONTEXT_MCP: env.ACCOUNT_CONTEXT_MCP,
         ACCOUNT_CONTEXT_MCP_WRITE: env.ACCOUNT_CONTEXT_MCP_WRITE,
         ACCOUNT_CONTEXT_LLM_KEY: env.ACCOUNT_CONTEXT_LLM_KEY,
         ACCOUNT_CONTEXT_LLM_MODEL: env.ACCOUNT_CONTEXT_LLM_MODEL,
         ACCOUNT_CONTEXT_LLM_BASE_URL: env.ACCOUNT_CONTEXT_LLM_BASE_URL,
+        IMBA_GEMINI_API_KEY: env.IMBA_GEMINI_API_KEY,
+        GEMINI_API_KEY: env.GEMINI_API_KEY,
+        IMBA_GEMINI_DECISIONS_ENABLED: env.IMBA_GEMINI_DECISIONS_ENABLED,
+        IMBA_GEMINI_DECISIONS_MODEL: env.IMBA_GEMINI_DECISIONS_MODEL,
       });
       return accountWorker.fetch(request, base, ctx);
     } catch {

@@ -1222,4 +1222,392 @@ struct ProjectContextEngineAutoBackfillTests {
         #expect(tracker.isAnalyzed(meetingId: session1.id.uuidString) == false)
         #expect(tracker.isAnalyzed(meetingId: session2.id.uuidString) == false)
     }
+
+    @Test func boundedAnalyzeBodySerializesStartedAtAndNearbyMeetingsAndPreservesThemWhenTruncatingTranscript() throws {
+        let nearby = [
+            NearbyScheduledMeeting(
+                dedupKey: "account:part:mtg-100",
+                title: "Reunión CIM UC",
+                startTs: "2026-12-17T14:00:00Z",
+                endTs: "2026-12-17T15:00:00Z",
+                minutesDelta: -5,
+                attendees: [.init(name: "Ana", email: "ana@uc.cl")],
+                organizerEmail: "gabriel@imba.dev",
+                recommendedProjectId: "proj-cim",
+                recommendedProjectName: "CIM UC"
+            )
+        ]
+        let oversizedTranscript = String(repeating: "Revisamos los pendientes del proyecto CIM UC con Ana. ", count: 14_000)
+        let req = MeetingContextAnalysisRequest(
+            transcriptText: oversizedTranscript,
+            title: "Llamada ad-hoc",
+            date: "2026-12-17",
+            startedAt: "2026-12-17T14:05:00Z",
+            currentProject: "Unclassified",
+            nearbyMeetings: nearby
+        )
+        let body = try ProjectContextEngineClient.boundedAnalyzeBody(request: req)
+        let serialized = try JSONSerialization.data(withJSONObject: body)
+        #expect(serialized.count <= ProjectContextEngineClient.maxAnalyzePayloadBytes)
+        #expect(body["startedAt"] as? String == "2026-12-17T14:05:00Z")
+        let encodedNearby = try #require(body["nearbyMeetings"] as? [[String: Any]])
+        #expect(encodedNearby.count == 1)
+        #expect(encodedNearby[0]["dedupKey"] as? String == "account:part:mtg-100")
+        #expect(encodedNearby[0]["recommendedProjectId"] as? String == "proj-cim")
+        let encodedAttendees = try #require(encodedNearby[0]["attendees"] as? [[String: Any]])
+        #expect(encodedAttendees.first?["email"] as? String == "ana@uc.cl")
+
+        // Tight budget drops/compacts oversized nearbyMeetings without failing.
+        let tightBody = try ProjectContextEngineClient.boundedAnalyzeBody(
+            request: MeetingContextAnalysisRequest(
+                transcriptText: "Hola equipo",
+                title: "Sync",
+                date: "2026-12-17",
+                startedAt: "2026-12-17T14:05:00Z",
+                nearbyMeetings: Array(repeating: nearby[0], count: 5)
+            ),
+            maxPayloadBytes: 240
+        )
+        let tightBytes = try JSONSerialization.data(withJSONObject: tightBody).count
+        #expect(tightBytes <= 240)
+        #expect((tightBody["transcriptText"] as? String)?.isEmpty == false)
+    }
+
+    @Test func analyzeMeetingUses120sTimeoutAndDecodesDecisionsPassAndPlanner() async throws {
+        let host = "analyze-v2-\(UUID().uuidString.lowercased()).example.invalid"
+        let origin = URL(string: "https://\(host)")!
+        final class Capture: @unchecked Sendable { var timeout: TimeInterval = 0 }
+        let capture = Capture()
+
+        ContextAnalyzeFixtureHTTP.register(host: host) { req, _ in
+            capture.timeout = req.timeoutInterval
+            return (200, Data("""
+            {
+              "meetingId": "mtg-v2",
+              "analysis": { "assigned_projects": ["proj-1"], "needs_user_confirmation": true },
+              "persisted": { "segments_saved": 1, "tasks_created": 0, "decisions_created": 0, "findings_saved": 1, "held_back": 1 },
+              "decisions_pass": {
+                "attempted": true,
+                "resolved": 0,
+                "remaining": 1,
+                "suggestions": ["Confirmar fecha con Ana"],
+                "contradictions": []
+              },
+              "planner": {
+                "sessionId": "mtg-v2",
+                "reviewState": "draft",
+                "tasks": [
+                  {
+                    "id": "find_1",
+                    "title": "Enviar informe",
+                    "status": "conditional_unconfirmed",
+                    "ownerDisplay": "Ana",
+                    "ownerConfirmed": false,
+                    "ambiguousDate": true,
+                    "conditional": true,
+                    "requiresHumanConfirmation": true,
+                    "evidence": { "sourceRef": "text:0:14", "quote": "Enviar informe", "hasEvidence": true }
+                  }
+                ],
+                "decisions": [],
+                "geminiDecisions": { "enabled": true, "executed": true, "suggestions": ["Confirmar fecha con Ana"], "contradictions": [], "overwroteTranscript": false },
+                "transcriptPreservedUntouched": true
+              }
+            }
+            """.utf8))
+        }
+        defer { ContextAnalyzeFixtureHTTP.unregister(host: host) }
+
+        let response = try await ProjectContextEngineClient.analyzeMeeting(
+            origin: origin,
+            bearerToken: "tok",
+            meetingId: "mtg-v2",
+            request: MeetingContextAnalysisRequest(transcriptText: "Enviar informe si se aprueba"),
+            session: ContextAnalyzeFixtureHTTP.makeSession()
+        )
+        #expect(capture.timeout == 120)
+        #expect(response.decisionsPass?.attempted == true)
+        #expect(response.decisionsPass?.suggestions == ["Confirmar fecha con Ana"])
+        #expect(response.planner?.reviewState == "draft")
+        #expect(response.planner?.tasks.first?.conditional == true)
+        #expect(response.planner?.geminiDecisions?.executed == true)
+    }
+
+    @Test func projectLivingBundlePayloadDecodesGuestWithNilMarkdownAndV2Fields() throws {
+        let json = """
+        {
+          "ok": true,
+          "schema": "imba.project_context.v2",
+          "projectId": "proj-guest",
+          "projectName": "Guest Project",
+          "role": "guest",
+          "historicalScope": "from_join",
+          "implementationVerified": true,
+          "counts": { "blocked": 1, "openTasks": 2, "activeDecisions": 3, "unverifiedClaims": 0, "ideas": 1, "pendingReview": 0 },
+          "entities": {
+            "tasks": [{ "id": "tsk_1", "title": "Verify OAuth", "status": "blocked", "priority": "high", "source": { "type": "meeting", "id": "mtg_1", "occurredAt": "2026-12-17" } }],
+            "decisions": [{ "id": "dec_1", "kind": "technical_decision", "claimStatus": "accepted", "title": "Stateless MCP" }],
+            "meetings": [
+              { "id": "mtg_1", "title": "Prod Readiness Sync", "date": "2026-12-17", "source": "owned", "initiatives": ["mcp-v2"] },
+              { "id": "mtg_2", "title": "Shared Weekly", "date": "2026-12-16", "source": "publication", "initiatives": [] }
+            ],
+            "emails": [{ "id": "eml_1", "subject": "Re: OAuth", "summary": "Token refresh", "date": "2026-12-16", "untrusted": true }]
+          },
+          "truncated": { "tasks": 0, "decisions": 1 },
+          "capabilities": { "read": true, "export": false, "write": false }
+        }
+        """
+        let bundle = try JSONDecoder().decode(ProjectLivingBundlePayload.self, from: Data(json.utf8))
+        #expect(bundle.effectiveSchema == "imba.project_context.v2")
+        #expect(bundle.role == .guest)
+        #expect(bundle.contextMarkdown == nil)
+        #expect(bundle.tasksMarkdown == nil)
+        #expect(bundle.decisionsMarkdown == nil)
+        #expect(bundle.effectiveCounts?.blocked == 1)
+        #expect(bundle.effectiveEntities?.tasks?.first?.id == "tsk_1")
+        #expect(bundle.effectiveEntities?.meetings?.count == 2)
+        #expect(bundle.effectiveEntities?.meetings?.first?.source == "owned")
+        #expect(bundle.effectiveEntities?.meetings?.last?.source == "publication")
+        #expect(bundle.effectiveEntities?.emails?.first?.subject == "Re: OAuth")
+        #expect(bundle.effectiveTruncated?["decisions"] == 1)
+        #expect(bundle.capabilities?.export == false)
+
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("bundle-guest-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let dir = try ProjectContextEngineClient.writeLocalBundle(bundle, root: root)
+        #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent("CONTEXT.md").path))
+    }
+
+    @Test func contextItemsUpdateAndRevokeSendPatchAndDelete() async throws {
+        let host = "ctx-items-\(UUID().uuidString.lowercased()).example.invalid"
+        let origin = URL(string: "https://\(host)")!
+        final class Capture: @unchecked Sendable { var methods: [String] = []; var paths: [String] = [] }
+        let capture = Capture()
+
+        ContextAnalyzeFixtureHTTP.register(host: host) { req, _ in
+            capture.methods.append(req.httpMethod ?? "")
+            capture.paths.append(req.url?.path ?? "")
+            if req.httpMethod == "PATCH" {
+                return (200, Data("""
+                {"ok":true,"item":{"id":"ci_1","ownerUserId":"u1","projectId":"p1","artifactKind":"technical_decision","claimStatus":"accepted","title":"Updated","bodyMd":"","sourceType":"meeting","sourceId":"m1","sourceRef":"","repoFullName":"","excerptQuote":"Quoted","untrustedEvidence":false,"authorUserId":"u1","occurredAt":"2026-12-17","visibility":"project_shared","revision":2,"createdAt":"2026-12-17","updatedAt":"2026-12-17"}}
+                """.utf8))
+            }
+            return (200, Data(#"{"ok":true,"id":"ci_1","projectId":"p1","revokedAt":"2026-12-17","revision":3}"#.utf8))
+        }
+        defer { ContextAnalyzeFixtureHTTP.unregister(host: host) }
+        let session = ContextAnalyzeFixtureHTTP.makeSession()
+
+        let updated = try await ProjectContextEngineClient.updateContextItem(
+            origin: origin, bearerToken: "tok", projectId: "p1", itemId: "ci_1",
+            request: UpdateEpistemicContextItemRequest(claimStatus: .accepted, title: "Updated", expectedRevision: 1),
+            session: session
+        )
+        #expect(updated.claimStatus == .accepted)
+        #expect(updated.revision == 2)
+
+        let revoked = try await ProjectContextEngineClient.revokeContextItem(
+            origin: origin, bearerToken: "tok", projectId: "p1", itemId: "ci_1", session: session
+        )
+        #expect(revoked.ok && revoked.revision == 3)
+        #expect(capture.methods == ["PATCH", "DELETE"])
+        #expect(capture.paths == [
+            "/account/v1/context/projects/p1/context-items/ci_1",
+            "/account/v1/context/projects/p1/context-items/ci_1",
+        ])
+    }
+
+    @Test @MainActor func imbaBrainTrackerReconcileAndUnclassifiedRefileConsistency() throws {
+        let tracker = ImbaBrainAnalysisTracker(fileURL: nil)
+        // Unanalyzed meeting with empty server results stays nil.
+        tracker.reconcile(meetingId: "m-none", hasServerResults: false, pendingCount: 0, needsUserConfirmation: false)
+        #expect(tracker.state(for: "m-none") == nil)
+
+        // Failed meeting with actual server findings recovers to .review, then .ready when resolved.
+        tracker.markFailed(meetingId: "m-fail")
+        #expect(tracker.state(for: "m-fail") == .failed)
+        tracker.reconcile(meetingId: "m-fail", hasServerResults: true, pendingCount: 1, needsUserConfirmation: true)
+        #expect(tracker.state(for: "m-fail") == .review)
+        tracker.reconcile(meetingId: "m-fail", hasServerResults: true, pendingCount: 0, needsUserConfirmation: false)
+        #expect(tracker.state(for: "m-fail") == .ready)
+
+        // Unclassified check treats nil, empty, and "Unclassified" identically.
+        #expect(RecordingCoordinator.isUnassignedProjectReference(nil))
+        #expect(RecordingCoordinator.isUnassignedProjectReference(""))
+        #expect(RecordingCoordinator.isUnassignedProjectReference("Unclassified"))
+        #expect(RecordingCoordinator.isUnassignedProjectReference("unclassified"))
+        #expect(!RecordingCoordinator.isUnassignedProjectReference("CIM UC"))
+
+        // Refile helper updates eventSnapshot?.projectId and moves folder out of Unclassified.
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("refile-live-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let startedAt = Date(timeIntervalSince1970: 1_765_980_000)
+        let ev = UnifiedEvent(
+            dedupKey: "adhoc:1",
+            title: "Llamada con Nico",
+            startTs: startedAt,
+            endTs: startedAt.addingTimeInterval(1800),
+            isAllDay: false,
+            status: "confirmed",
+            winnerAccountEmail: "gabriel@imba.dev",
+            projectId: "Unclassified",
+            sourcesJSON: "[]"
+        )
+        var session = RecordingSession(event: ev, notePath: nil, startedAt: startedAt)
+        session.folderPath = "Unclassified/2026-12-17-llamada"
+        try FileManager.default.createDirectory(at: session.folderURL(in: root), withIntermediateDirectories: true)
+        session.save(in: root)
+
+        let refiled = RecordingCoordinator.refileSessionUpdatingProjectSnapshot(
+            session: session,
+            fallbackEvent: ev,
+            projectName: "CIM UC",
+            recordingsRoot: root
+        )
+        #expect(refiled.eventSnapshot?.projectId == "CIM UC")
+        #expect(refiled.folderPath?.hasPrefix("CIM UC/") == true)
+    }
+
+    @Test @MainActor func trackerReconcileDoesNotRewriteUnchangedRecordOrTriggerReloadLoop() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("tracker-loop-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let fileURL = tempDir.appendingPathComponent("imba-brain-analyzed.json")
+        let tracker = ImbaBrainAnalysisTracker(fileURL: fileURL)
+
+        let meetingId = "mtg-unchanged-\(UUID().uuidString.lowercased())"
+        tracker.markAnalyzed(
+            meetingId: meetingId,
+            assignedProjects: ["proj-1"],
+            pendingCount: 0,
+            needsUserConfirmation: false
+        )
+        // Drain the async main-queue notification posted by markAnalyzed before observing reconcile().
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        let baselineData = try Data(contentsOf: fileURL)
+        let baselineMtime = try FileManager.default.attributesOfItem(atPath: fileURL.path)[.modificationDate] as? Date
+
+        final class NotifyBox: @unchecked Sendable {
+            var statuses: [String] = []
+        }
+        let box = NotifyBox()
+        let observer = NotificationCenter.default.addObserver(
+            forName: .imbaBrainAnalysisStateChanged,
+            object: nil,
+            queue: .main
+        ) { note in
+            guard (note.userInfo?["meetingId"] as? String) == meetingId,
+                  let status = note.userInfo?["status"] as? String else { return }
+            box.statuses.append(status)
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        let host = "reconcile-loop-\(UUID().uuidString.lowercased()).example.invalid"
+        let origin = URL(string: "https://\(host)")!
+        final class FetchCounter: @unchecked Sendable { var count = 0 }
+        let fetchCounter = FetchCounter()
+        ContextAnalyzeFixtureHTTP.register(host: host) { _, _ in
+            fetchCounter.count += 1
+            return (200, Data(#"{"meetingId":"\#(meetingId)","findings":[],"segmentsNeedingReview":[],"pendingCount":0}"#.utf8))
+        }
+        defer { ContextAnalyzeFixtureHTTP.unregister(host: host) }
+        let session = ContextAnalyzeFixtureHTTP.makeSession()
+
+        // Simulate loadFindings() fetching an unchanged empty response and calling reconcile().
+        let response = try await ProjectContextEngineClient.fetchMeetingFindings(
+            origin: origin, bearerToken: "tok", meetingId: meetingId, session: session
+        )
+        let didChange = tracker.reconcile(
+            meetingId: meetingId,
+            hasServerResults: !response.findings.isEmpty || !response.segmentsNeedingReview.isEmpty,
+            pendingCount: response.pendingCount,
+            needsUserConfirmation: response.pendingCount > 0
+        )
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+
+        #expect(didChange == false)
+        #expect(fetchCounter.count == 1)
+        #expect(box.statuses.isEmpty)
+        #expect(try Data(contentsOf: fileURL) == baselineData)
+        let afterMtime = try FileManager.default.attributesOfItem(atPath: fileURL.path)[.modificationDate] as? Date
+        #expect(afterMtime == baselineMtime)
+
+        // When state genuinely changes (e.g. .failed -> .review after timeout recovery),
+        // reconcile emits "reconciled" (never "analyzed"), which must not trigger loadFindings().
+        tracker.markFailed(meetingId: meetingId)
+        let recovered = tracker.reconcile(
+            meetingId: meetingId,
+            hasServerResults: true,
+            pendingCount: 1,
+            needsUserConfirmation: true
+        )
+        #expect(recovered == true)
+        #expect(tracker.state(for: meetingId) == .review)
+        #expect(!MeetingFindingsReviewCard.shouldReloadFindings(onStateChangeStatus: "reconciled", wasQueued: false, isQueued: false))
+        #expect(!MeetingFindingsReviewCard.shouldReloadFindings(onStateChangeStatus: "reconciled", wasQueued: true, isQueued: false))
+        #expect(MeetingFindingsReviewCard.shouldReloadFindings(onStateChangeStatus: "analyzed", wasQueued: false, isQueued: false))
+    }
+
+    @Test func ontologyPeopleAndProjectCardSyncRoundTrips() async throws {
+        let host = "ontology-sync-\(UUID().uuidString.lowercased()).example.invalid"
+        let origin = URL(string: "https://\(host)")!
+        final class Capture: @unchecked Sendable { var calls: [(String, String)] = [] }
+        let capture = Capture()
+
+        ContextAnalyzeFixtureHTTP.register(host: host) { req, _ in
+            let method = req.httpMethod ?? ""
+            let path = req.url?.path ?? ""
+            capture.calls.append((method, path))
+            if path == "/account/v1/context/organizations", method == "POST" {
+                return (201, Data(#"{"ok":true,"organization":{"id":"org_1","name":"Imba","kind":"client","notes":"","archived":false,"revision":1,"updatedAt":"2026-12-17T00:00:00Z"}}"#.utf8))
+            }
+            if path == "/account/v1/context/people/sync", method == "POST" {
+                return (200, Data(#"{"ok":true,"syncedCount":1,"people":[{"id":"per_1","name":"Gabriel","aliases":["Gabo"],"emails":["gabriel@imba.dev"],"archived":false,"notes":"","revision":1,"projectRoles":[{"projectId":"proj_1","role":"owner","updatedAt":"2026-12-17T00:00:00Z"}],"updatedAt":"2026-12-17T00:00:00Z"}]}"#.utf8))
+            }
+            if path == "/account/v1/context/people/per_1/roles/proj_1", method == "PUT" {
+                return (200, Data(#"{"ok":true,"role":{"projectId":"proj_1","role":"admin","updatedAt":"2026-12-17T00:00:00Z"}}"#.utf8))
+            }
+            if path == "/account/v1/context/projects/proj_1/card" {
+                return (200, Data(#"{"ok":true,"projectId":"proj_1","ownerUserId":"u1","card":{"projectId":"proj_1","organizationId":"org_1","summary":"Context engine","activeGoals":["Ship v2"],"keyEntities":["ImbaBrain"],"domains":["imba.dev"],"aliases":["Imba"],"disambiguationHints":"Internal platform","antiSignals":[],"revision":2,"updatedAt":"2026-12-17T00:00:00Z"}}"#.utf8))
+            }
+            return (404, Data(#"{"error":"not_found"}"#.utf8))
+        }
+        defer { ContextAnalyzeFixtureHTTP.unregister(host: host) }
+        let session = ContextAnalyzeFixtureHTTP.makeSession()
+
+        let org = try await ProjectContextEngineClient.upsertOrganization(
+            origin: origin, bearerToken: "tok",
+            organization: .init(id: "org_1", name: "Imba", kind: "client"),
+            session: session
+        )
+        #expect(org.id == "org_1" && org.kind == "client" && org.revision == 1)
+
+        let sync = try await ProjectContextEngineClient.syncPeople(
+            origin: origin, bearerToken: "tok",
+            people: [.init(id: "per_1", name: "Gabriel", aliases: ["Gabo"], emails: ["gabriel@imba.dev"], projectRoles: [.init(projectId: "proj_1", role: "owner")])],
+            session: session
+        )
+        #expect(sync.ok && sync.syncedCount == 1 && sync.people.first?.projectRoles.first?.role == "owner")
+
+        let role = try await ProjectContextEngineClient.upsertPersonProjectRole(
+            origin: origin, bearerToken: "tok", personId: "per_1", projectId: "proj_1", role: "admin", session: session
+        )
+        #expect(role.role == "admin")
+
+        let cardRes = try await ProjectContextEngineClient.upsertProjectCard(
+            origin: origin, bearerToken: "tok", projectId: "proj_1",
+            request: .init(organizationId: "org_1", summary: "Context engine", activeGoals: ["Ship v2"], domains: ["imba.dev"]),
+            session: session
+        )
+        #expect(cardRes.card?.revision == 2 && cardRes.card?.activeGoals == ["Ship v2"])
+        #expect(capture.calls.map { "\($0.0) \($0.1)" } == [
+            "POST /account/v1/context/organizations",
+            "POST /account/v1/context/people/sync",
+            "PUT /account/v1/context/people/per_1/roles/proj_1",
+            "PUT /account/v1/context/projects/proj_1/card",
+        ])
+    }
 }

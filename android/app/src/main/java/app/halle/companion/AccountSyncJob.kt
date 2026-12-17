@@ -96,6 +96,12 @@ internal object AccountSync {
                                 "${it::class.java.simpleName}: ${it.message ?: "unknown"}")
                         }
                     }
+                    try {
+                        calendar.refreshRecentContextSegments(request)
+                    } catch (error: AccountHttpError) {
+                        if (error.status == 401) throw error
+                    } catch (_: Exception) {
+                    }
                 } catch (error: AccountHttpError) {
                     if (error.status == 401) sessions.logout(session, false)
                     if (error.status == 403 && (error.purgeCaches || error.reason == "membership_revoked") && !error.projectId.isNullOrBlank()) {

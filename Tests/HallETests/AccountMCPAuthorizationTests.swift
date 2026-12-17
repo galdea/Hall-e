@@ -199,6 +199,47 @@ struct AccountMCPAuthorizationTests {
                 try await connector.connect(.antigravity, origin: origin, executablePath: "/bin/agy")
             }
         }
+        // Legacy bearer headers, Codex subtables, and comments behave cleanly.
+        data = Data("# Imba-Context note\n[mcp_servers.other]\nurl = \"https://other.invalid/mcp\"\n".utf8)
+        #expect(connector.registration(.codex, origin: origin) == .missing)
+        data = Data("[mcp_servers.Imba-Context]\nurl = \"\(endpoint)\"\nscopes = [\"context:read\", \"context:write\"]\n[mcp_servers.Imba-Context.tools]\nread = true\n".utf8)
+        #expect(connector.registration(.codex, origin: origin) == .configured)
+        data = Data("[mcp_servers.Imba-Context]\nurl = \"\(endpoint)\"\nhttp_headers = { \"Authorization\" = \"Bearer halle_at_12345678\" }\n".utf8)
+        #expect(connector.registration(.codex, origin: origin) == .legacy)
+        _ = try await connector.connect(.codex, origin: origin, executablePath: "/bin/codex")
+        #expect(commands.last == ["/bin/codex", "mcp", "add", "Imba-Context", "--url", endpoint])
+
+        // Claude legacy entry removes before re-adding for OAuth.
+        data = Data(#"{"mcpServers":{"Imba-Context":{"type":"http","url":"https://mcp-oauth.example.invalid/mcp","headers":{"Authorization":"Bearer halle_at_12345678"}}}}"#.utf8)
+        #expect(connector.registration(.claude, origin: origin) == .legacy)
+        _ = try await connector.connect(.claude, origin: origin, executablePath: "/bin/claude")
+        #expect(commands.suffix(2) == [
+            ["/bin/claude", "mcp", "remove", "--scope", "user", "Imba-Context"],
+            ["/bin/claude", "mcp", "add", "--transport", "http", "--scope", "user", "Imba-Context", endpoint],
+        ])
+
+        // Antigravity inspects both .gemini/antigravity/mcp_config.json and .gemini/config/mcp_config.json.
+        let agPaths = AccountMCPClientKind.antigravity.configPaths
+        #expect(agPaths == [".gemini/antigravity/mcp_config.json", ".gemini/config/mcp_config.json"])
+        var perFileConnector = AccountMCPConnector(
+            home: URL(fileURLWithPath: "/tmp/synthetic-home"), sandboxed: false,
+            readFile: { url in
+                url.path.hasSuffix(".gemini/antigravity/mcp_config.json")
+                    ? Data(#"{"mcpServers":{"Imba-Context":{"serverUrl":"https://mcp-oauth.example.invalid/mcp"}}}"#.utf8)
+                    : nil
+            },
+            run: { _, _ in 0 })
+        #expect(perFileConnector.registration(.antigravity, origin: origin) == .configured)
+        perFileConnector = AccountMCPConnector(
+            home: URL(fileURLWithPath: "/tmp/synthetic-home"), sandboxed: false,
+            readFile: { url in
+                url.path.hasSuffix(".gemini/config/mcp_config.json")
+                    ? Data(#"{"mcpServers":{"Imba-Context":{"serverUrl":"https://mcp-oauth.example.invalid/mcp","headers":{"Authorization":"Bearer halle_at_12345678"}}}}"#.utf8)
+                    : nil
+            },
+            run: { _, _ in 0 })
+        #expect(perFileConnector.registration(.antigravity, origin: origin) == .legacy)
+
         data = Data("[mcp_servers.Imba-Context]\nurl = \"\(endpoint)\"\n".utf8)
         #expect(connector.registration(.codex, origin: origin) == .configured)
         data?.append(Data("enabled = false".utf8))
@@ -208,7 +249,7 @@ struct AccountMCPAuthorizationTests {
         if case .manual(let command, _) = fallback {
             #expect(command == "codex mcp add Imba-Context --url " + endpoint)
         } else { Issue.record("Sandbox must use manual setup") }
-        #expect(commands.count == 3)
+        #expect(commands.count == 6)
     }
 
     @Test func statusRequiresCurrentReadOnlyEvidenceAndNeverInfersAuthorizationFromInstallation() throws {
@@ -221,6 +262,7 @@ struct AccountMCPAuthorizationTests {
         }
         #expect(status([used], installed: false) == .absent)
         #expect(status([used], local: .missing) == .available)
+        #expect(status([used], local: .legacy) == .available)
         #expect(status([used], local: .conflict) == .review)
         #expect(status(nil) == .unverified)
         #expect(status([]) == .needsConsent)
@@ -228,7 +270,12 @@ struct AccountMCPAuthorizationTests {
         #expect(status([.init(grantId: "c", kind: .codex, activeUseAt: now.addingTimeInterval(-901))]) == .unverified)
         #expect(status([.init(grantId: "d", kind: .codex, activeUseAt: now, revokedAt: now)]) == .needsConsent)
         #expect(status([.init(grantId: "e", kind: .claude, activeUseAt: now)]) == .needsConsent)
-        #expect(status([used, used]) == .unverified)
+        // Multiple Macs/clients for the same family stay .connected when any active grant is fresh.
+        let stale = AccountMCPClientGrant(grantId: "old", kind: .codex, activeUseAt: now.addingTimeInterval(-1200))
+        let writeGrant = AccountMCPClientGrant(grantId: "w", kind: .codex, scopes: ["context:read", "context:write"], activeUseAt: now)
+        #expect(status([used, used]) == .connected)
+        #expect(status([stale, used]) == .connected)
+        #expect(status([writeGrant]) == .connected)
         #expect(status([used]) == .connected)
     }
 
@@ -310,12 +357,33 @@ struct AccountMCPAuthorizationTests {
         #expect(decisions == [true, false])
         #expect(denyModel.state == .decided(clientName: "Codex", approved: false))
 
-        // Loopback redirectHost with port (as JS URL.host returns) is approvable; path/userinfo is not.
+        // Loopback, custom schemes (halle-mcp://callback, cursor://, vscode://), and local http://127.0.0.1.
         #expect(AccountMCPConsentLink.isPlausibleRedirectHost("127.0.0.1:54321"))
         #expect(AccountMCPConsentLink.isPlausibleRedirectHost("localhost:8765"))
         #expect(AccountMCPConsentLink.isPlausibleRedirectHost("[::1]:8765"))
+        #expect(AccountMCPConsentLink.isPlausibleRedirectHost("callback"))
+        #expect(AccountMCPConsentLink.isPlausibleRedirectHost("halle-mcp://callback"))
+        #expect(AccountMCPConsentLink.isPlausibleRedirectHost("cursor://anysphere.cursor-retrieval/oauth/callback"))
+        #expect(AccountMCPConsentLink.isPlausibleRedirectHost("vscode://vscode.git/did-authenticate"))
+        #expect(AccountMCPConsentLink.isPlausibleRedirectHost("http://127.0.0.1:54321/callback"))
         #expect(!AccountMCPConsentLink.isPlausibleRedirectHost("user@127.0.0.1:54321"))
         #expect(!AccountMCPConsentLink.isPlausibleRedirectHost("127.0.0.1/callback"))
+        #expect(!AccountMCPConsentLink.isPlausibleRedirectHost("http://evil.example/callback"))
+        #expect(!AccountMCPConsentLink.isPlausibleRedirectHost("javascript:alert(1)"))
+        #expect(!AccountMCPConsentLink.isPlausibleRedirectHost("file:///etc/passwd"))
+
+        // Local dev http://127.0.0.1 origin and endpoint + context:write scope explanation.
+        let localOrigin = try AccountAPI.origin("http://127.0.0.1:8787")
+        #expect(AccountMCPOAuthSetup.endpoint(origin: localOrigin) == "http://127.0.0.1:8787/mcp")
+        #expect(AccountMCPScope.isExplainable(["context:read", "context:write"]))
+        #expect(AccountMCPScope.hasWrite(["context:read", "context:write"]))
+        #expect(AccountMCPOAuthSetup.codexLoginArguments(supportsWrite: true).last == "context:read,context:write")
+        let writeReq = AccountMCPConsentRequest(
+            requestId: reqId, clientId: "x", clientName: "Cursor", kind: .other,
+            scopes: ["context:read", "context:write"], redirectHost: "cursor://anysphere.cursor-retrieval/oauth/callback",
+            expiresAt: Date().addingTimeInterval(300)
+        )
+        #expect(writeReq.isApprovable)
 
         // Unknown scope refuses approval.
         var badScope = validReq

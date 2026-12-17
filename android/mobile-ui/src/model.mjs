@@ -197,7 +197,6 @@ export function confirmContextSegment(meeting,item,targetProjectId){
     matchPhrases:[item.suggestedNewProjectName||item.title].filter(Boolean),
   });
   send('confirmContextSegment',payload);
-  pickProject(meeting,targetProjectId);
 }
 export const speechLanguage = () => data.speechLanguage==='en'?'en':'es';
 export function setSpeechLanguage(language){
@@ -597,6 +596,22 @@ export function nativeResult(result){
   }
   if(result.meetingVisibility){
     data.meetingVisibility=result.meetingVisibility;
+  }
+  if(result.contextSegmentConfirmed){
+    const conf=result.contextSegmentConfirmed;
+    const rawId=String(conf.rawMeetingId||'').toLowerCase();
+    const mid=String(conf.meetingId||'').toLowerCase();
+    const match=m=>String(m.id||'').toLowerCase()===rawId || (mid && (String(m.id||'').toLowerCase()===mid || String(m.id||'').toLowerCase()==='account-meeting:'+mid));
+    const applySegments=m=>{
+      if(!m||!match(m))return;
+      if(Array.isArray(conf.segments)){m.contextSegments=conf.segments;return;}
+      if(Array.isArray(m.contextSegments)&&Array.isArray(conf.segmentIds)){
+        const ids=new Set(conf.segmentIds.map(String));
+        m.contextSegments=m.contextSegments.map(seg=>ids.has(String(seg.id))?{...seg,segment_kind:'project_topic',project_id:conf.targetProjectId||seg.project_id,routing_status:'user_confirmed',confidence:1,suggested_new_project_name:null}:seg);
+      }
+    };
+    (data.meetings||[]).forEach(applySegments);
+    applySegments(data.active);
   }
   if(result.screenClips && ui.page==='detail' && result.screenClips.id===ui.detailId)ui.screenClipCount=result.screenClips.count;
   if(result.trash){ui.deleted.push(result.trash);if(ui.page==='detail')ui.page=ui.returnPage;}if(result.deleted){const id=result.deleted.id;ui.deleted=ui.deleted.filter(entry=>entry.id!==id);if(ui.detailId===id){ui.detailId=null;if(ui.page==='detail')ui.page=ui.returnPage;}}if(result.error){ui.starting=false;ui.message=result.error;}if(result.message)ui.message=result.message;repaint();}

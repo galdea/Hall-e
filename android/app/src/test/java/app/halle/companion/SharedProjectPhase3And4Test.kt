@@ -791,4 +791,178 @@ class SharedProjectPhase3And4Test {
         assertEquals("member", known.getString("role"))
         assertEquals("from_join", known.getString("historicalScope"))
     }
+
+    @Test
+    fun v2BundleAllowsNullMarkdownForGuestAndParsesStructuredEntities() {
+        val v2GuestJson = JSONObject()
+            .put("schema", "imba.project_context.v2")
+            .put("project", JSONObject()
+                .put("id", "proj_imba")
+                .put("name", "Imba-Context")
+                .put("org", "Imba")
+                .put("role", "guest")
+                .put("historicalScope", "from_join"))
+            .put("ownerUserId", "owner-1")
+            .put("implementationVerified", true)
+            .put("capabilities", JSONObject().put("export", false))
+            .put("counts", JSONObject().put("blocked", 1).put("openTasks", 2))
+            .put("entities", JSONObject()
+                .put("tasks", JSONArray().put(JSONObject().put("id", "tsk_1").put("title", "Check Android")))
+                .put("decisions", JSONArray().put(JSONObject()
+                    .put("id", "dec_1")
+                    .put("kind", "technical_decision")
+                    .put("claimStatus", "accepted")
+                    .put("title", "Use project_context.v2")
+                    .put("source", JSONObject().put("type", "meeting").put("id", "mtg_1"))))
+                .put("evidence", JSONArray().put(JSONObject()
+                    .put("id", "ev_1")
+                    .put("claimStatus", "implemented_verified")
+                    .put("title", "Verified in tests")
+                    .put("excerptQuote", "passes")
+                    .put("untrusted", true)))
+                .put("interviews", JSONArray()))
+            .put("contextMarkdown", JSONObject.NULL)
+            .put("tasksMarkdown", JSONObject.NULL)
+            .put("decisionsMarkdown", JSONObject.NULL)
+            .put("projectMarkdown", JSONObject.NULL)
+
+        val parsed = SharedProjectBundle.fromJson(v2GuestJson)
+        assertEquals("imba.project_context.v2", parsed.schema)
+        assertEquals("proj_imba", parsed.projectId)
+        assertEquals("Imba-Context", parsed.projectName)
+        assertEquals(SharedProjectRole.GUEST, parsed.role)
+        assertEquals(HistoricalScope.FROM_JOIN, parsed.historicalScope)
+        assertFalse(parsed.canExport)
+        assertNull(parsed.contextMarkdown)
+        assertNull(parsed.tasksMarkdown)
+        assertNull(parsed.decisionsMarkdown)
+        assertNull(parsed.projectMarkdown)
+        assertEquals(1, parsed.technicalDecisions.size)
+        assertEquals(1, parsed.technicalEvidence.size)
+        assertTrue(parsed.technicalEvidence.single().untrustedEvidence)
+        assertEquals(1, parsed.tasks.size)
+
+        val roundTripped = SharedProjectBundle.fromJson(parsed.toJson())
+        assertNull(roundTripped.contextMarkdown)
+        assertFalse(roundTripped.canExport)
+    }
+
+    @Test
+    fun confirmContextSegmentPostsCorrectionAndMarksCachedSegmentConfirmed() {
+        val owner = session("ctx-owner")
+        val calendar = AccountCalendar(app, owner)
+        val meetingId = UUID.randomUUID().toString()
+        val calls = mutableListOf<Triple<String, String, JSONObject?>>()
+        val request: (String, String, JSONObject?, ByteArray?) -> JSONObject = { path, method, body, _ ->
+            calls += Triple(path, method, body)
+            when {
+                path == "/context/meetings/$meetingId" && method == "GET" -> JSONObject()
+                    .put("meetingId", meetingId)
+                    .put("segments", JSONArray().put(JSONObject()
+                        .put("id", "seg_1")
+                        .put("segment_kind", "project_topic")
+                        .put("routing_status", "needs_review")
+                        .put("title", "Demo hackathon")
+                        .put("initiative_tag", "hack")
+                        .put("project_id", "proj-a")
+                        .put("confidence", 0.78)))
+                path == "/context/corrections" && method == "POST" -> JSONObject()
+                    .put("ok", true)
+                    .put("segments_updated", 1)
+                    .put("target_project_id", body?.getString("targetProjectId"))
+                else -> JSONObject()
+            }
+        }
+
+        val fetched = calendar.refreshMeetingContextSegments(meetingId, request)
+        assertEquals(1, fetched.length())
+        assertEquals("needs_review", calendar.cachedContextSegments(meetingId)!!.getJSONObject(0).getString("routing_status"))
+
+        val reply = calendar.confirmContextSegment(
+            meetingId = meetingId,
+            targetProjectId = "proj-b",
+            segmentIds = listOf("seg_1"),
+            initiativeTag = "hack",
+            matchPhrases = listOf("Demo hackathon"),
+            request = request,
+        )
+        assertTrue(reply.getBoolean("ok"))
+        assertEquals("/context/corrections", calls.last().first)
+        assertEquals("POST", calls.last().second)
+        assertEquals("proj-b", calls.last().third!!.getString("targetProjectId"))
+        assertEquals("seg_1", calls.last().third!!.getJSONArray("segmentIds").getString(0))
+
+        val cachedAfter = calendar.cachedContextSegments(meetingId)!!.getJSONObject(0)
+        assertEquals("user_confirmed", cachedAfter.getString("routing_status"))
+        assertEquals("proj-b", cachedAfter.getString("project_id"))
+        assertEquals(1.0, cachedAfter.getDouble("confidence"), 0.001)
+    }
+
+    @Test
+    fun contextSegmentsEvictedOnSnapshotDeletionAndSharedRevocationWhilePreservingOwnRecordings() {
+        val member = session("member-h20")
+        val calendar = AccountCalendar(app, member)
+        val localStore = LocalStore(app, member.scope)
+
+        val sharedProjectId = "shared-proj-1"
+        val sharedMeetingId = UUID.randomUUID().toString()
+        val deletedOwnMeetingId = UUID.randomUUID().toString()
+        val activeOwnMeetingId = UUID.randomUUID().toString()
+
+        // Cache segments for a third-party shared meeting, a deleted own meeting, and an active own recording.
+        calendar.cacheContextSegments(
+            meetingId = sharedMeetingId,
+            segments = JSONArray().put(JSONObject().put("id", "seg-shared").put("project_id", sharedProjectId)),
+            ownerUserId = "owner-other",
+            projectId = sharedProjectId,
+        )
+        calendar.cacheContextSegments(
+            meetingId = deletedOwnMeetingId,
+            segments = JSONArray().put(JSONObject().put("id", "seg-del").put("project_id", "own-proj")),
+            ownerUserId = member.userId,
+            projectId = "own-proj",
+        )
+        calendar.cacheContextSegments(
+            meetingId = activeOwnMeetingId,
+            segments = JSONArray().put(JSONObject().put("id", "seg-own").put("project_id", sharedProjectId)),
+            ownerUserId = member.userId,
+            projectId = sharedProjectId,
+        )
+
+        // 1. Shared project revocation purges third-party shared segments, but preserves member's own recording segments.
+        SharedProjectCachePurger.purge(
+            calendar = calendar,
+            localStore = localStore,
+            projectId = sharedProjectId,
+            revokedMeetingIds = listOf(sharedMeetingId),
+        )
+        assertNull(calendar.cachedContextSegments(sharedMeetingId))
+        assertNotNull(calendar.cachedContextSegments(activeOwnMeetingId))
+
+        // 2. Authoritative snapshot sync evicts deleted or removed meetings, preserving active meetings.
+        calendar.sync(request = { path, _, _, _ ->
+            when {
+                path.startsWith("/meetings") -> JSONObject()
+                    .put("version", "00000000000000000000000000000002")
+                    .put("meetings", JSONArray()
+                        .put(JSONObject()
+                            .put("id", deletedOwnMeetingId)
+                            .put("title", "Deleted")
+                            .put("startAt", "2026-12-17T00:00:00Z")
+                            .put("endAt", "2026-12-17T01:00:00Z")
+                            .put("revision", 2)
+                            .put("deleted", true))
+                        .put(JSONObject()
+                            .put("id", activeOwnMeetingId)
+                            .put("title", "Active")
+                            .put("startAt", "2026-12-17T02:00:00Z")
+                            .put("endAt", "2026-12-17T03:00:00Z")
+                            .put("revision", 1)
+                            .put("deleted", false)))
+                else -> JSONObject()
+            }
+        })
+        assertNull(calendar.cachedContextSegments(deletedOwnMeetingId))
+        assertNotNull(calendar.cachedContextSegments(activeOwnMeetingId))
+    }
 }

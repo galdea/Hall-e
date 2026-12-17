@@ -2,6 +2,7 @@ import { createHash, createHmac, randomUUID } from "node:crypto";
 import { revokeSharesForOffboardedMember } from "./account-shares.mjs";
 import {
   buildRelinkSharedProjectStatements,
+  detectRelinkSharedProjectConflicts,
   ensureImbaSchema,
   ensureSharedProjectRecord,
   inspectProjectAdminState,
@@ -739,6 +740,20 @@ export async function transferProjectOwnership(db, actorUserId, {
   const actorEmailRow = await db.prepare("SELECT email FROM account_emails WHERE user_id=? LIMIT 1")
     .bind(currentOwner).first();
   const actorEmail = actorEmailRow?.email ?? "";
+
+  const conflicts = await detectRelinkSharedProjectConflicts(db, {
+    projectId,
+    fromOwnerUserId: currentOwner,
+    toOwnerUserId: newOwnerUserId,
+  });
+  if (conflicts.length > 0) {
+    return {
+      ok: false,
+      status: 409,
+      error: "ownership_transfer_conflict",
+      conflicts,
+    };
+  }
 
   const relinkStmts = await buildRelinkSharedProjectStatements(db, {
     projectId,

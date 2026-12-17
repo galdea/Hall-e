@@ -109,6 +109,7 @@ struct PhoneDeletionCleanupError: LocalizedError {
     @Published var browserToken: String?
     @Published var busy = false
     @Published var accountDeletionAvailable = false
+    @Published var sharedProjectsAvailable = false
     @Published var calendarSyncAvailable = false
     @Published var calendarSyncStatus: PhoneCalendarSyncStatus?
     let api: PhoneAPI?
@@ -139,7 +140,7 @@ struct PhoneDeletionCleanupError: LocalizedError {
     }
     nonisolated static func pathID(_ value: String) -> Bool { value.range(of: "^[A-Za-z0-9._-]{1,128}$", options: .regularExpression) != nil }
     private func clearSession() throws {
-        try store(nil); generation += 1; credentials = nil; projects = []; meetings = []; invitations = []; memberships = []; browserToken = nil; accountDeletionAvailable = false; calendarSyncAvailable = false; calendarSyncStatus = nil; lastSynced = nil; sharedState = .idle
+        try store(nil); generation += 1; credentials = nil; projects = []; meetings = []; invitations = []; memberships = []; browserToken = nil; accountDeletionAvailable = false; sharedProjectsAvailable = false; calendarSyncAvailable = false; calendarSyncStatus = nil; lastSynced = nil; sharedState = .idle
     }
     func expireIfNeeded() {
         guard let session = credentials, session.expiresAt <= Date().timeIntervalSince1970 * 1000 else { return }
@@ -200,7 +201,10 @@ struct PhoneDeletionCleanupError: LocalizedError {
     private func syncAll() async throws {
         guard let api, let session = credentials else { return }; let epoch = generation
         struct Identity: Decodable {
-            struct Features: Decodable { let accountDeletion: Bool? }
+            struct Features: Decodable {
+                let accountDeletion: Bool?
+                let sharedProjects: Bool?
+            }
             let userId: String
             let expiresAt: Double
             let features: Features?
@@ -209,6 +213,8 @@ struct PhoneDeletionCleanupError: LocalizedError {
         guard generation == epoch, credentials?.token == session.token else { return }
         guard identity.userId == session.userId, identity.expiresAt > Date().timeIntervalSince1970 * 1000 else { throw PhoneHTTPError(status: 401) }
         accountDeletionAvailable = identity.features?.accountDeletion == true
+        let sharedEnabled = identity.features?.sharedProjects == true
+        sharedProjectsAvailable = sharedEnabled
         if identity.expiresAt != session.expiresAt {
             let renewed = PhoneCredentials(userId: session.userId, token: session.token, expiresAt: identity.expiresAt, email: session.email)
             try store(renewed)
@@ -221,7 +227,13 @@ struct PhoneDeletionCleanupError: LocalizedError {
         guard generation == epoch, credentials?.token == session.token else { return }
         projects = p.projects.filter { !$0.deleted && !$0.archived && $0.name != nil }
         meetings = m.meetings.filter { !$0.deleted }
-        try await syncShared(session: session, epoch: epoch)
+        if sharedEnabled {
+            try await syncShared(session: session, epoch: epoch)
+        } else {
+            invitations = []
+            memberships = []
+            sharedState = .idle
+        }
         guard generation == epoch, credentials?.token == session.token else { return }
         lastSynced = Date()
     }
@@ -266,22 +278,30 @@ struct PhoneDeletionCleanupError: LocalizedError {
         // request look like "nothing shared with you".
         struct Page: Decodable { let invitations: [PhoneInvitation]; let nextCursor: String? }
         struct Memberships: Decodable { let memberships: [PhoneMembership] }
-        var all: [PhoneInvitation] = [], cursor: String?
-        for _ in 0..<20 {
-            var query = [URLQueryItem(name: "limit", value: "100")]
-            if let cursor { query.append(URLQueryItem(name: "cursor", value: cursor)) }
-            let page = try JSONDecoder().decode(Page.self, from: await api.request("GET", "context/invitations/pending", token: session.token, query: query))
-            all += page.invitations
-            guard let next = page.nextCursor, !next.isEmpty else { cursor = nil; break }
-            guard next != cursor else { throw CocoaError(.fileReadCorruptFile) }
-            cursor = next
+        do {
+            var all: [PhoneInvitation] = [], cursor: String?
+            for _ in 0..<20 {
+                var query = [URLQueryItem(name: "limit", value: "100")]
+                if let cursor { query.append(URLQueryItem(name: "cursor", value: cursor)) }
+                let page = try JSONDecoder().decode(Page.self, from: await api.request("GET", "context/invitations/pending", token: session.token, query: query))
+                all += page.invitations
+                guard let next = page.nextCursor, !next.isEmpty else { cursor = nil; break }
+                guard next != cursor else { throw CocoaError(.fileReadCorruptFile) }
+                cursor = next
+            }
+            guard cursor == nil else { throw CocoaError(.fileReadCorruptFile) }
+            let found = try JSONDecoder().decode(Memberships.self, from: await api.request("GET", "context/memberships/mine", token: session.token))
+            guard generation == epoch, credentials?.token == session.token else { return }
+            invitations = all.filter { Self.pathID($0.invitationId) }
+            memberships = found.memberships.filter { $0.safe && ($0.status == "active" || $0.status == "pending_approval") }
+            sharedState = .loaded
+        } catch let http as PhoneHTTPError where http.status == 403 && http.errorCode == "shared_projects_disabled" {
+            guard generation == epoch, credentials?.token == session.token else { return }
+            sharedProjectsAvailable = false
+            invitations = []
+            memberships = []
+            sharedState = .idle
         }
-        guard cursor == nil else { throw CocoaError(.fileReadCorruptFile) }
-        let found = try JSONDecoder().decode(Memberships.self, from: await api.request("GET", "context/memberships/mine", token: session.token))
-        guard generation == epoch, credentials?.token == session.token else { return }
-        invitations = all.filter { Self.pathID($0.invitationId) }
-        memberships = found.memberships.filter { $0.safe && ($0.status == "active" || $0.status == "pending_approval") }
-        sharedState = .loaded
     }
     func accept(_ invitation: PhoneInvitation) async throws {
         guard let api, let session = credentials, invitations.contains(where: { $0.id == invitation.id }) else { throw CocoaError(.userCancelled) }
@@ -305,6 +325,13 @@ struct PhoneDeletionCleanupError: LocalizedError {
         let result = try JSONDecoder().decode(Result.self, from: data)
         guard generation == epoch, credentials?.token == session.token else { throw CocoaError(.userCancelled) }
         return result.meeting
+    }
+    func sharedBundle(_ project: PhoneMembership) async throws -> PhoneProjectContextBundle {
+        guard let api, let session = credentials, project.safe, project.status == "active" else { throw CocoaError(.userCancelled) }
+        let epoch = generation
+        let bundle = try await api.projectBundle(token: session.token, projectId: project.projectId, ownerUserId: project.ownerUserId)
+        guard generation == epoch, credentials?.token == session.token else { throw CocoaError(.userCancelled) }
+        return bundle
     }
     func createProject(_ name: String) async throws {
         guard let api, let session = credentials else { return }
@@ -349,7 +376,7 @@ struct PhoneDeletionCleanupError: LocalizedError {
         guard epoch == generation, credentials?.token == session.token else { throw CocoaError(.userCancelled) }
         do { try clearSession() }
         catch {
-            generation += 1; credentials = nil; projects = []; meetings = []; invitations = []; memberships = []; browserToken = nil; accountDeletionAvailable = false; calendarSyncAvailable = false; calendarSyncStatus = nil; lastSynced = nil; sharedState = .idle
+            generation += 1; credentials = nil; projects = []; meetings = []; invitations = []; memberships = []; browserToken = nil; accountDeletionAvailable = false; sharedProjectsAvailable = false; calendarSyncAvailable = false; calendarSyncStatus = nil; lastSynced = nil; sharedState = .idle
             throw PhoneDeletionCleanupError()
         }
         report(tr("La cuenta se eliminó. Las grabaciones y transcripciones de este iPhone se conservaron.",
@@ -512,37 +539,39 @@ struct AccountView: View {
                             }
                         }
                     }
-                    Section(tr("Compartidos conmigo", "Shared with me")) {
-                        switch account.sharedState {
-                        case .loading:
-                            if account.memberships.isEmpty { ProgressView() }
-                        case .failed:
-                            StatusMessage(account.memberships.isEmpty
-                                          ? tr("No pudimos cargar los proyectos compartidos. Toca Sincronizar para intentarlo de nuevo.",
-                                               "We couldn't load shared projects. Tap Sync to try again.")
-                                          : tr("No pudimos actualizar los proyectos compartidos. La lista puede estar desactualizada.",
-                                               "We couldn't refresh shared projects. The list may be out of date."),
-                                          kind: .error)
-                        case .loaded:
-                            if account.memberships.isEmpty {
-                                Text(tr("Aún no hay proyectos compartidos contigo.", "No projects have been shared with you yet."))
-                                    .foregroundStyle(.secondary)
-                            }
-                        case .idle:
-                            EmptyView()
-                        }
-                        ForEach(account.memberships) { project in
-                            Button {
-                                if project.status == "active" { selectedShared = project }
-                            } label: {
-                                VStack(alignment: .leading) {
-                                    Text(project.projectName.isEmpty ? tr("Proyecto", "Project") : project.projectName)
-                                    Text(project.status == "active"
-                                         ? tr("Compartido por \(project.sharedByName ?? project.sharedByEmail ?? "otra persona")",
-                                              "Shared by \(project.sharedByName ?? project.sharedByEmail ?? "someone else")")
-                                         : tr("Esperando aprobación", "Waiting for approval")).font(.caption)
+                    if account.sharedProjectsAvailable || !account.memberships.isEmpty || account.sharedState != .idle {
+                        Section(tr("Compartidos conmigo", "Shared with me")) {
+                            switch account.sharedState {
+                            case .loading:
+                                if account.memberships.isEmpty { ProgressView() }
+                            case .failed:
+                                StatusMessage(account.memberships.isEmpty
+                                              ? tr("No pudimos cargar los proyectos compartidos. Toca Sincronizar para intentarlo de nuevo.",
+                                                   "We couldn't load shared projects. Tap Sync to try again.")
+                                              : tr("No pudimos actualizar los proyectos compartidos. La lista puede estar desactualizada.",
+                                                   "We couldn't refresh shared projects. The list may be out of date."),
+                                              kind: .error)
+                            case .loaded:
+                                if account.memberships.isEmpty {
+                                    Text(tr("Aún no hay proyectos compartidos contigo.", "No projects have been shared with you yet."))
+                                        .foregroundStyle(.secondary)
                                 }
-                            }.disabled(project.status != "active")
+                            case .idle:
+                                EmptyView()
+                            }
+                            ForEach(account.memberships) { project in
+                                Button {
+                                    if project.status == "active" { selectedShared = project }
+                                } label: {
+                                    VStack(alignment: .leading) {
+                                        Text(project.projectName.isEmpty ? tr("Proyecto", "Project") : project.projectName)
+                                        Text(project.status == "active"
+                                             ? tr("Compartido por \(project.sharedByName ?? project.sharedByEmail ?? "otra persona")",
+                                                  "Shared by \(project.sharedByName ?? project.sharedByEmail ?? "someone else")")
+                                             : tr("Esperando aprobación", "Waiting for approval")).font(.caption)
+                                    }
+                                }.disabled(project.status != "active")
+                            }
                         }
                     }
                     Section(tr("Proyectos", "Projects")) {

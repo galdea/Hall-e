@@ -98,16 +98,18 @@ main{width:100%;max-width:28rem;padding:2rem;background:var(--paper);border-radi
 h1{font-size:1.35rem;margin:0 0 .5rem;font-weight:650}
 p{margin:0 0 1.1rem;color:var(--quiet)}
 a.primary{display:block;padding:.9rem 1.2rem;border-radius:.75rem;background:var(--accent);color:#fff;text-decoration:none;font-weight:650;margin-bottom:.75rem}
+a.secondary{display:block;padding:.65rem 1rem;border-radius:.75rem;border:1px solid #0002;color:var(--ink);text-decoration:none;font-weight:550;margin-bottom:.75rem}
 .meta{font-size:.9rem;background:#0001;padding:.75rem 1rem;border-radius:.65rem;margin-bottom:1.2rem;text-align:left}`;
 
-function htmlPage(title, body, refreshUrl = null) {
-  const refreshTag = refreshUrl ? `<meta http-equiv="refresh" content="2; url=${escapeHTML(refreshUrl)}">` : "";
+function htmlPage(title, body, refreshUrl = null, status = 200) {
+  const refreshTag = refreshUrl ? `<meta http-equiv="refresh" content="10; url=${escapeHTML(refreshUrl)}">` : "";
   return new Response(`<!doctype html>
 <html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">${refreshTag}
 <title>${escapeHTML(title)}</title><style>${STYLE}</style></head>
 <body><main>${body}</main></body></html>
 `, {
+    status,
     headers: {
       "Cache-Control": "no-store",
       "Referrer-Policy": "no-referrer",
@@ -134,10 +136,14 @@ export function supportedMcpScopes(env) {
     : ["context:read"];
 }
 
-export function mcpWwwAuthenticate(env, request) {
+export function mcpWwwAuthenticate(env, request, { error = null, scope = "context:read" } = {}) {
   const origin = oauthOrigin(env, request);
   if (!origin) return 'Bearer realm="Imba-Context"';
-  return `Bearer realm="Imba-Context", resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp", scope="context:read"`;
+  const parts = ['Bearer realm="Imba-Context"'];
+  if (error) parts.push(`error="${error}"`);
+  parts.push(`resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp"`);
+  if (scope) parts.push(`scope="${scope}"`);
+  return parts.join(", ");
 }
 
 function inferClientKind(clientIdOrName, explicitKind = null) {
@@ -155,20 +161,29 @@ function isLoopbackHost(hostname) {
   return hostname === "127.0.0.1" || hostname === "localhost" || hostname === "[::1]";
 }
 
+const BLOCKED_REDIRECT_SCHEMES = new Set([
+  "javascript:", "data:", "file:", "vbscript:", "blob:", "about:", "ftp:", "mailto:", "tel:", "sms:",
+]);
+const ALLOWED_CUSTOM_SCHEMES = new Set([
+  "halle-mcp:", "cursor:", "vscode:", "vscode-insiders:", "windsurf:", "antigravity:", "claude:",
+]);
+
 function isAllowedRedirectUri(raw) {
   if (typeof raw !== "string" || !raw.trim() || raw.length > 1024) return false;
   let parsed;
   try { parsed = new URL(raw); } catch { return false; }
   if (parsed.hash) return false;
   if (parsed.username || parsed.password) return false;
-  if (parsed.protocol === "http:") {
+  const proto = parsed.protocol.toLowerCase();
+  if (BLOCKED_REDIRECT_SCHEMES.has(proto)) return false;
+  if (proto === "http:") {
     return isLoopbackHost(parsed.hostname);
   }
-  if (parsed.protocol === "https:") {
+  if (proto === "https:") {
     return Boolean(parsed.hostname) && !parsed.hostname.endsWith(".invalid");
   }
-  if (parsed.protocol === "halle-mcp:") {
-    return Boolean(parsed.hostname);
+  if (ALLOWED_CUSTOM_SCHEMES.has(proto)) {
+    return Boolean(parsed.hostname || (parsed.pathname && parsed.pathname !== "/"));
   }
   return false;
 }
@@ -181,7 +196,9 @@ function redirectMatches(requested, registeredList) {
     try { regUrl = new URL(candidate); } catch { continue; }
     if (reqUrl.protocol === "http:" && regUrl.protocol === "http:" &&
         isLoopbackHost(reqUrl.hostname) && isLoopbackHost(regUrl.hostname) &&
-        reqUrl.hostname === regUrl.hostname && reqUrl.pathname === regUrl.pathname) {
+        reqUrl.hostname === regUrl.hostname && reqUrl.pathname === regUrl.pathname &&
+        reqUrl.search === regUrl.search && reqUrl.hash === regUrl.hash &&
+        reqUrl.username === regUrl.username && reqUrl.password === regUrl.password) {
       return true;
     }
     if (requested === candidate) return true;
@@ -198,13 +215,45 @@ function redirectDisplayHost(raw) {
   }
 }
 
+const IGNORED_STANDARD_SCOPES = new Set(["offline_access", "openid"]);
+
 function parseScopes(rawScope, env) {
   const supported = new Set(supportedMcpScopes(env));
   const text = typeof rawScope === "string" ? rawScope.trim() : "";
   if (!text) return ["context:read"];
-  const parts = [...new Set(text.split(/\s+/).filter(Boolean))].sort();
+  const rawParts = [...new Set(text.split(/\s+/).filter(Boolean))];
+  const parts = rawParts.filter(s => !IGNORED_STANDARD_SCOPES.has(s)).sort();
+  if (rawParts.length > 0 && parts.length === 0) return ["context:read"];
   if (!parts.length || parts.some(s => !supported.has(s))) return null;
   return parts;
+}
+
+function isValidResourceParam(rawResource, origin) {
+  if (rawResource === undefined || rawResource === null || rawResource === "") return true;
+  if (typeof rawResource !== "string" || rawResource.length > 512) return false;
+  try {
+    const u = new URL(rawResource);
+    if (u.search || u.hash || u.username || u.password) return false;
+    const normalized = `${u.origin}${u.pathname.replace(/\/+$/, "")}`;
+    return normalized === `${origin}/mcp`;
+  } catch {
+    return false;
+  }
+}
+
+function extractBasicClientId(request) {
+  const auth = request.headers.get("authorization") || "";
+  if (!auth.toLowerCase().startsWith("basic ")) return null;
+  const b64 = auth.slice(6).trim();
+  if (!b64) return null;
+  try {
+    const decoded = atob(b64);
+    const sep = decoded.indexOf(":");
+    const rawId = sep >= 0 ? decoded.slice(0, sep) : decoded;
+    return decodeURIComponent(rawId).trim() || null;
+  } catch {
+    return null;
+  }
 }
 
 function normalizeState(value) {
@@ -307,7 +356,14 @@ async function findActiveGrant(db, userId, clientId, scopes) {
 async function findOrCreateGrant(db, { userId, client, scopes, sessionId = null, now = Date.now() }) {
   const sortedScopes = [...scopes].sort();
   const existing = await findActiveGrant(db, userId, client.clientId, sortedScopes);
-  if (existing) return existing.grant_id;
+  if (existing) {
+    if (sessionId) {
+      await db.prepare(
+        "UPDATE mcp_oauth_grants SET issued_by_session_id=? WHERE grant_id=? AND user_id=?"
+      ).bind(sessionId, existing.grant_id, userId).run();
+    }
+    return existing.grant_id;
+  }
   const grantId = crypto.randomUUID();
   await db.prepare(`
     INSERT INTO mcp_oauth_grants (
@@ -355,6 +411,23 @@ function buildRedirectUrl(redirectUri, params) {
 function wantsJson(request) {
   const accept = (request.headers.get("accept") || "").toLowerCase();
   return accept.includes("application/json") && !accept.includes("text/html");
+}
+
+function wantsHtml(request) {
+  const accept = (request.headers.get("accept") || "").toLowerCase();
+  return accept.includes("text/html");
+}
+
+function authorizeRedirectError(request, redirectUri, state, error, description) {
+  if (wantsHtml(request) && !wantsJson(request)) {
+    const target = buildRedirectUrl(redirectUri, {
+      error,
+      error_description: description,
+      ...(state ? { state } : {}),
+    });
+    return Response.redirect(target, 302);
+  }
+  return oauthError(error, description);
 }
 
 async function handleProtectedResourceMetadata(request, env) {
@@ -438,6 +511,7 @@ async function handleAuthorizeGet(request, env) {
   const codeChallengeMethod = url.searchParams.get("code_challenge_method");
   const state = normalizeState(url.searchParams.get("state"));
   const scopes = parseScopes(url.searchParams.get("scope"), env);
+  const resource = url.searchParams.get("resource");
 
   if (state === undefined) return oauthError("invalid_request", "Invalid state parameter.");
   const client = await resolveClient(env.ACCOUNT_DB, clientId);
@@ -446,13 +520,16 @@ async function handleAuthorizeGet(request, env) {
     return oauthError("invalid_redirect_uri", "redirect_uri is not registered for this client.");
   }
   if (responseType !== "code") {
-    return oauthError("unsupported_response_type", "Only response_type=code is supported.");
+    return authorizeRedirectError(request, redirectUri, state, "unsupported_response_type", "Only response_type=code is supported.");
   }
   if (codeChallengeMethod !== "S256" || !codeChallenge || !CODE_CHALLENGE_RE.test(codeChallenge)) {
-    return oauthError("invalid_request", "PKCE with code_challenge_method=S256 is required.");
+    return authorizeRedirectError(request, redirectUri, state, "invalid_request", "PKCE with code_challenge_method=S256 is required.");
   }
   if (!scopes) {
-    return oauthError("invalid_scope", "Requested scope is not supported.");
+    return authorizeRedirectError(request, redirectUri, state, "invalid_scope", "Requested scope is not supported.");
+  }
+  if (!isValidResourceParam(resource, origin)) {
+    return authorizeRedirectError(request, redirectUri, state, "invalid_target", "Requested resource is not valid for this server.");
   }
 
   const now = Date.now();
@@ -466,6 +543,11 @@ async function handleAuthorizeGet(request, env) {
     if (!session) return oauthError("access_denied", "Invalid session bearer.", 401);
     const activeGrant = await findActiveGrant(env.ACCOUNT_DB, session.userId, client.clientId, scopes);
     if (activeGrant) {
+      if (session.sessionId) {
+        await env.ACCOUNT_DB.prepare(
+          "UPDATE mcp_oauth_grants SET issued_by_session_id=? WHERE grant_id=? AND user_id=?"
+        ).bind(session.sessionId, activeGrant.grant_id, session.userId).run();
+      }
       const code = await issueAuthCode(env.ACCOUNT_DB, {
         grantId: activeGrant.grant_id,
         userId: session.userId,
@@ -530,6 +612,7 @@ async function handleAuthorizeGet(request, env) {
   <div><strong>Destino:</strong> ${escapeHTML(redirectDisplayHost(redirectUri))}</div>
 </div>
 <a class="primary" href="${escapeHTML(appLink)}">Abrir en Imba Context</a>
+<a class="secondary" href="${escapeHTML(pollUrl)}">Continuar después de aprobar</a>
 <p>Si ya iniciaste sesión en la app de Imba Context, confírmalo allí; esta página continuará automáticamente.</p>`,
     pollUrl
   );
@@ -556,7 +639,7 @@ async function handleAuthorizePoll(request, env) {
   if (row.expires_at <= now && row.status === "pending") {
     return wantsJson(request)
       ? Response.json({ status: "expired" }, { status: 410, headers: { "Cache-Control": "no-store" } })
-      : htmlPage("Solicitud caducada", "<h1>Solicitud caducada</h1><p>Vuelve a iniciar la conexión desde tu herramienta.</p>");
+      : htmlPage("Solicitud caducada", "<h1>Solicitud caducada</h1><p>Vuelve a iniciar la conexión desde tu herramienta.</p>", null, 410);
   }
 
   if (row.status === "pending") {
@@ -639,6 +722,10 @@ async function handleAuthorizePost(request, env) {
   if (state === undefined) return oauthError("invalid_request", "Invalid state.");
   const scopes = parseScopes(body.scope, env);
   if (!scopes) return oauthError("invalid_scope", "Invalid scope.");
+  const origin = oauthOrigin(env, request);
+  if (origin && !isValidResourceParam(body.resource, origin)) {
+    return oauthError("invalid_target", "Requested resource is not valid for this server.");
+  }
   if (body.code_challenge_method !== "S256" || !CODE_CHALLENGE_RE.test(String(body.code_challenge ?? ""))) {
     return oauthError("invalid_request", "PKCE S256 is required.");
   }
@@ -681,8 +768,15 @@ async function handleToken(request, env) {
   if (parsed.error) return oauthError("invalid_request", "Invalid token request.", parsed.status);
   const body = parsed.data;
   const grantType = String(body.grant_type ?? "");
+  if ((request.headers.get("authorization") || "").toLowerCase().startsWith("basic ")) {
+    return oauthError("invalid_client", "Public PKCE clients must authenticate with token_endpoint_auth_method=none.", 401);
+  }
   const clientId = String(body.client_id ?? "").trim();
   if (!clientId) return oauthError("invalid_request", "client_id is required.");
+  const origin = oauthOrigin(env, request);
+  if (origin && !isValidResourceParam(body.resource, origin)) {
+    return oauthError("invalid_target", "Requested resource is not valid for this server.");
+  }
   const now = Date.now();
   const db = env.ACCOUNT_DB;
 
@@ -766,8 +860,12 @@ async function handleToken(request, env) {
     const refreshDigest = await sha256Base64Url(refreshToken);
     const existing = await db.prepare("SELECT * FROM mcp_oauth_tokens WHERE refresh_token_digest=?").bind(refreshDigest).first();
     if (!existing) return oauthError("invalid_grant", "Invalid refresh_token.");
+    const grant = await db.prepare(
+      "SELECT grant_id, user_id, revoked_at FROM mcp_oauth_grants WHERE grant_id=? AND user_id=?"
+    ).bind(existing.grant_id, existing.user_id).first();
+
     if (existing.revoked_at != null) {
-      // Refresh token replay after rotation or revocation revokes the whole grant.
+      // RFC 9700 §4.14: refresh token replay revokes the entire grant and all issued tokens.
       await db.batch([
         db.prepare("UPDATE mcp_oauth_grants SET revoked_at=COALESCE(revoked_at,?) WHERE grant_id=?").bind(now, existing.grant_id),
         db.prepare("UPDATE mcp_oauth_tokens SET revoked_at=COALESCE(revoked_at,?) WHERE grant_id=?").bind(now, existing.grant_id),
@@ -778,9 +876,6 @@ async function handleToken(request, env) {
       return oauthError("invalid_grant", "Refresh token expired or client mismatch.");
     }
 
-    const grant = await db.prepare(
-      "SELECT grant_id, user_id, revoked_at FROM mcp_oauth_grants WHERE grant_id=? AND user_id=?"
-    ).bind(existing.grant_id, existing.user_id).first();
     if (!grant || grant.revoked_at != null) {
       return oauthError("invalid_grant", "Grant was revoked.");
     }
@@ -788,11 +883,17 @@ async function handleToken(request, env) {
       return oauthError("invalid_grant", "Account not eligible.");
     }
 
-    // Rotate atomically: revoke previous token pair before issuing new one.
+    // Rotate atomically: consume this refresh token once before issuing a single successor pair.
     const rotated = await db.prepare(
       "UPDATE mcp_oauth_tokens SET revoked_at=? WHERE token_id=? AND revoked_at IS NULL RETURNING token_id"
     ).bind(now, existing.token_id).first();
-    if (!rotated) return oauthError("invalid_grant", "Refresh token already rotated.");
+    if (!rotated) {
+      await db.batch([
+        db.prepare("UPDATE mcp_oauth_grants SET revoked_at=COALESCE(revoked_at,?) WHERE grant_id=?").bind(now, existing.grant_id),
+        db.prepare("UPDATE mcp_oauth_tokens SET revoked_at=COALESCE(revoked_at,?) WHERE grant_id=?").bind(now, existing.grant_id),
+      ]);
+      return oauthError("invalid_grant", "Refresh token already rotated.");
+    }
 
     const nextAccess = OAUTH_ACCESS_PREFIX + randomSecret();
     const nextRefresh = OAUTH_REFRESH_PREFIX + randomSecret();
@@ -862,30 +963,58 @@ async function decideConsentRequest(db, session, requestId, decision, now = Date
     return { ok: false, status: 410, error: "consent_expired" };
   }
 
-  let grantId = null;
-  if (decision === "approve") {
-    const scopes = JSON.parse(existing.scopes_json || '["context:read"]');
-    const client = {
-      clientId: existing.client_id,
-      clientName: existing.client_name,
-      kind: existing.client_kind,
-    };
-    grantId = await findOrCreateGrant(db, {
-      userId: session.userId,
-      client,
-      scopes,
-      sessionId: session.sessionId,
-      now,
-    });
+  const nextStatus = decision === "approve" ? "approved" : "denied";
+  if (decision === "deny") {
+    const updated = await db.prepare(`
+      UPDATE mcp_oauth_requests
+      SET status='denied', user_id=?, grant_id=NULL, issued_by_session_id=?, decided_at=?
+      WHERE request_id=? AND status='pending' AND expires_at>?
+      RETURNING request_id
+    `).bind(session.userId, session.sessionId, now, requestId, now).first();
+    if (!updated) return { ok: false, status: 410, error: "consent_expired" };
+    return { ok: true, decision: "denied", grantId: null };
   }
 
-  const nextStatus = decision === "approve" ? "approved" : "denied";
-  const updated = await db.prepare(`
-    UPDATE mcp_oauth_requests
-    SET status=?, user_id=?, grant_id=?, issued_by_session_id=?, decided_at=?
-    WHERE request_id=? AND status='pending' AND expires_at>?
-    RETURNING request_id
-  `).bind(nextStatus, session.userId, grantId, session.sessionId, now, requestId, now).first();
+  let scopes = ["context:read"];
+  try { scopes = JSON.parse(existing.scopes_json || '["context:read"]'); } catch { scopes = ["context:read"]; }
+  const sortedScopes = [...scopes].sort();
+  const activeGrant = await findActiveGrant(db, session.userId, existing.client_id, sortedScopes);
+  const grantId = activeGrant ? activeGrant.grant_id : crypto.randomUUID();
+  const pendingGuard = "EXISTS (SELECT 1 FROM mcp_oauth_requests WHERE request_id=? AND status='pending' AND expires_at>?)";
+  const stmts = activeGrant
+    ? [
+      ...(session.sessionId
+        ? [db.prepare(`UPDATE mcp_oauth_grants SET issued_by_session_id=? WHERE grant_id=? AND user_id=? AND ${pendingGuard}`)
+          .bind(session.sessionId, grantId, session.userId, requestId, now)]
+        : []),
+      db.prepare(`
+        UPDATE mcp_oauth_requests
+        SET status='approved', user_id=?, grant_id=?, issued_by_session_id=?, decided_at=?
+        WHERE request_id=? AND status='pending' AND expires_at>?
+        RETURNING request_id
+      `).bind(session.userId, grantId, session.sessionId, now, requestId, now),
+    ]
+    : [
+      db.prepare(`
+        INSERT INTO mcp_oauth_grants (
+          grant_id, user_id, client_id, client_name, kind, scopes_json, issued_by_session_id, created_at
+        )
+        SELECT ?, ?, ?, ?, ?, ?, ?, ?
+        WHERE ${pendingGuard}
+      `).bind(
+        grantId, session.userId, existing.client_id, existing.client_name, existing.client_kind,
+        JSON.stringify(sortedScopes), session.sessionId, now, requestId, now
+      ),
+      db.prepare(`
+        UPDATE mcp_oauth_requests
+        SET status='approved', user_id=?, grant_id=?, issued_by_session_id=?, decided_at=?
+        WHERE request_id=? AND status='pending' AND expires_at>?
+        RETURNING request_id
+      `).bind(session.userId, grantId, session.sessionId, now, requestId, now),
+    ];
+
+  const batchResults = await db.batch(stmts);
+  const updated = batchResults[batchResults.length - 1]?.results?.[0];
   if (!updated) return { ok: false, status: 410, error: "consent_expired" };
   return { ok: true, decision: nextStatus, grantId };
 }

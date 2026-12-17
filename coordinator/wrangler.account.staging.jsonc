@@ -40,7 +40,13 @@
     "ACCOUNT_SHARE_LINKS": "on",
     "ACCOUNT_SHARED_PROJECTS": "on",
     "ACCOUNT_MCP": "on",
-    "ACCOUNT_CONTEXT_MCP": "on"
+    "ACCOUNT_CONTEXT_MCP": "on",
+    "ACCOUNT_CONTEXT_LLM_MODEL": "mistral-small-latest",
+    "IMBA_GEMINI_DECISIONS_MODEL": "gemini-2.5-flash",
+    "IMBA_GEMINI_DECISIONS_ENABLED": "on",
+    "IMBA_PLANNER_ENABLED": "on",
+    "IMBA_SYNC_ENABLED": "on",
+    "IMBA_PUBLICATION_ENABLED": "on"
   },
   "triggers": {
     "crons": [

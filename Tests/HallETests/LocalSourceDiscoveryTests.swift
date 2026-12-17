@@ -124,6 +124,32 @@ struct LocalSourceDiscoveryTests {
         #expect(found.allSatisfy { $0.executablePath?.hasPrefix(root.path) == true })
     }
 
+    @Test("Discovery resolves agy and nvm/volta/npm-global binaries via PATH and home")
+    func clientDiscoveryResolvesAgyAndNodeManagers() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("halle-discovery-node-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = [
+            "path-bin/agy",
+            "home/.volta/bin/codex",
+            "home/.nvm/versions/node/v22.12.0/bin/claude",
+        ]
+        for file in files {
+            let url = root.appendingPathComponent(file)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data().write(to: url)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
+        }
+        let specs = ["codex", "claude", "antigravity"].map {
+            LocalCLIDiscovery.Spec(toolId: $0, displayName: $0, candidatePaths: [])
+        }
+        let found = LocalCLIDiscovery(searchPath: root.appendingPathComponent("path-bin").path,
+                                      home: root.appendingPathComponent("home")).discover(specs: specs)
+        let byId = Dictionary(uniqueKeysWithValues: found.map { ($0.toolId, $0) })
+        #expect(byId["antigravity"]?.executablePath?.hasSuffix("/agy") == true)
+        #expect(byId["codex"]?.executablePath?.hasSuffix("/.volta/bin/codex") == true)
+        #expect(byId["claude"]?.executablePath?.hasSuffix("/v22.12.0/bin/claude") == true)
+    }
+
     @Test("SetupReadiness maps nonblocking first-run snapshot and passive EventKit status")
     func setupReadinessAndMacCalendarPassiveStatus() {
         let readiness = SetupReadiness(

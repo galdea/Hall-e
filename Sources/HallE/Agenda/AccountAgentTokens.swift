@@ -148,7 +148,7 @@ enum AccountAgentSetup {
     /// The command contains no secret. The user supplies the token to the shell separately.
     static func codexEnvironmentCommand(origin: URL) -> String? {
         let url = endpoint(origin: origin)
-        guard url.range(of: "^https://[A-Za-z0-9.-]+(?::[0-9]+)?/mcp$", options: .regularExpression) != nil else { return nil }
+        guard url.range(of: "^(?:https://[A-Za-z0-9.-]+|http://(?:127\\.0\\.0\\.1|localhost|\\[::1\\]))(?::[0-9]+)?/mcp$", options: .regularExpression) != nil else { return nil }
         return "codex mcp add \(serverName) --url \(url) --bearer-token-env-var HALLE_MCP_TOKEN"
     }
 
@@ -158,7 +158,7 @@ enum AccountAgentSetup {
         guard token.range(of: "^halle_at_[A-Za-z0-9_-]{8,256}$", options: .regularExpression) != nil else { return nil }
         let url = endpoint(origin: origin)
         // The Claude command is pasted into a shell; reject shell metacharacters in the origin.
-        guard url.range(of: "^https://[A-Za-z0-9._~:/%=-]+$", options: .regularExpression) != nil
+        guard url.range(of: "^(?:https://|http://(?:127\\.0\\.0\\.1|localhost|\\[::1\\]))[A-Za-z0-9._~:/%=-]+$", options: .regularExpression) != nil
         else { return nil }
         switch tool {
         case .claudeCode:

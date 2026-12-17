@@ -433,20 +433,25 @@ struct MCPConsentCard: View {
                 .font(Grafito.font(14, .medium))
                 .foregroundStyle(Grafito.text)
             VStack(alignment: .leading, spacing: 4) {
-                Text(AccountMCPScope.explanation)
+                Text(AccountMCPScope.explanation(for: request.scopes))
                     .font(Grafito.font(14))
                     .foregroundStyle(Grafito.muted)
                     .fixedSize(horizontal: false, vertical: true)
-                Text(AccountMCPScope.detailExplanation)
+                Text(AccountMCPScope.detailExplanation(for: request.scopes))
                     .font(Grafito.font(13))
                     .foregroundStyle(Grafito.muted)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if request.alreadyGranted {
-                Text(PublicUICopy.text(
-                    "This tool already has an active read-only authorization on this account.",
-                    "Esta herramienta ya tiene una autorización activa de solo lectura en esta cuenta."
-                ))
+                Text(AccountMCPScope.hasWrite(request.scopes)
+                     ? PublicUICopy.text(
+                        "This tool already has an active authorization on this account.",
+                        "Esta herramienta ya tiene una autorización activa en esta cuenta."
+                     )
+                     : PublicUICopy.text(
+                        "This tool already has an active read-only authorization on this account.",
+                        "Esta herramienta ya tiene una autorización activa de solo lectura en esta cuenta."
+                     ))
                 .font(Grafito.font(13))
                 .foregroundStyle(Grafito.accent)
                 .fixedSize(horizontal: false, vertical: true)

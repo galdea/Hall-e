@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 
@@ -106,6 +106,23 @@ function createTestEnv(t, envOverrides = {}) {
     return res.body.token;
   }
 
+  async function mintOAuthWriteToken(session, label = "OAuth Client") {
+    const token = `halle_oauth_${randomBytes(32).toString("base64url")}`;
+    const digest = createHash("sha256").update(token).digest("base64url");
+    const now = Date.now();
+    const grantId = `grant_${randomUUID()}`;
+    await db.batch([
+      db.prepare("INSERT OR IGNORE INTO account_users(user_id) VALUES (?)").bind(session.userId),
+      db.prepare(
+        "INSERT INTO mcp_oauth_grants(grant_id, user_id, client_id, client_name, kind, scopes_json, created_at) VALUES (?, ?, 'oauth-client', ?, 'other', ?, ?)"
+      ).bind(grantId, session.userId, label, JSON.stringify(["context:read", "context:write"]), now),
+      db.prepare(
+        "INSERT INTO mcp_oauth_tokens(token_id, grant_id, user_id, client_id, scopes_json, access_token_digest, created_at, expires_at) VALUES (?, ?, ?, 'oauth-client', ?, ?, ?, ?)"
+      ).bind(`tok_${randomUUID()}`, grantId, session.userId, JSON.stringify(["context:read", "context:write"]), digest, now, now + 3600_000),
+    ]);
+    return token;
+  }
+
   async function createProject(session, name) {
     const id = randomUUID();
     const put = await request("PUT", `/projects/${id}`, {
@@ -116,7 +133,7 @@ function createTestEnv(t, envOverrides = {}) {
     return id;
   }
 
-  return { env, db, request, rpc, login, mintAgentToken, createProject };
+  return { env, db, request, rpc, login, mintAgentToken, mintOAuthWriteToken, createProject };
 }
 
 test("additive migration helper upgrades legacy IMBA tables with cutoff, explicit subset, and imba_shared_projects", async (t) => {
@@ -185,7 +202,7 @@ test("additive migration helper upgrades legacy IMBA tables with cutoff, explici
 });
 
 test("resolveAuthorizedProjectCorpus enforces from_join, explicit_subset, guest limits, member publish, cross-project isolation, and MCP", async (t) => {
-  const { db, request, rpc, login, mintAgentToken, createProject } = createTestEnv(t);
+  const { db, request, rpc, login, mintAgentToken, mintOAuthWriteToken, createProject } = createTestEnv(t);
 
   const creator = await login("creator@company.test");
   const memberFromJoin = await login("member-join@company.test");
@@ -420,6 +437,7 @@ test("resolveAuthorizedProjectCorpus enforces from_join, explicit_subset, guest 
   // 5. Invited members & guests access shared project via MCP strictly inside authorized corpus + zero private_ai leaks.
   const memberMcpToken = await mintAgentToken(memberFromJoin, "Member Agent");
   const guestMcpToken = await mintAgentToken(guestSubset, "Guest Agent");
+  const guestOAuthWriteToken = await mintOAuthWriteToken(guestSubset, "Guest OAuth");
   const outsiderMcpToken = await mintAgentToken(outsider, "Outsider Agent");
 
   const memberIdx = await rpc("get_workspace_index", {}, { token: memberMcpToken });
@@ -455,7 +473,11 @@ test("resolveAuthorizedProjectCorpus enforces from_join, explicit_subset, guest 
   const guestTasks = JSON.parse((await rpc("list_project_tasks", { project: projectA }, { token: guestMcpToken })).result.content[0].text);
   assert.deepEqual(guestTasks.tasks.map(x => x.id), ["task-post"]);
 
-  const guestMcpWrite = await rpc("create_project_task", { project: projectA, title: "Guest unauthorized task" }, { token: guestMcpToken });
+  const guestAgentWrite = await rpc("create_project_task", { project: projectA, title: "Guest agent token denied" }, { token: guestMcpToken });
+  assert.equal(guestAgentWrite.result.isError, true);
+  assert.match(guestAgentWrite.result.content[0].text, /insufficient_scope/);
+
+  const guestMcpWrite = await rpc("create_project_task", { project: projectA, title: "Guest unauthorized task" }, { token: guestOAuthWriteToken });
   assert.equal(guestMcpWrite.result.isError, true);
   assert.match(guestMcpWrite.result.content[0].text, /guest_read_only/);
 
@@ -795,7 +817,7 @@ test("creator account deletion after promoting co-admin preserves shared project
 });
 
 test("regression: apply_context_correction blocks from_join card unlock, pre-join segments, and cross-project segment hijacking", async (t) => {
-  const { db, request, rpc, login, mintAgentToken, createProject } = createTestEnv(t);
+  const { db, request, rpc, login, mintOAuthWriteToken, createProject } = createTestEnv(t);
 
   const creator = await login("corr-owner@company.test");
   const memberFromJoin = await login("corr-member@company.test");
@@ -877,9 +899,9 @@ test("regression: apply_context_correction blocks from_join card unlock, pre-joi
     nowMs: Date.parse(tJoin),
   });
 
-  const memberMcpToken = await mintAgentToken(memberFromJoin, "Member Corr");
-  const rAdminMcpToken = await mintAgentToken(restrictedAdmin, "Restricted Admin Corr");
-  const coAdminMcpToken = await mintAgentToken(coAdminA, "CoAdmin Corr");
+  const memberMcpToken = await mintOAuthWriteToken(memberFromJoin, "Member Corr");
+  const rAdminMcpToken = await mintOAuthWriteToken(restrictedAdmin, "Restricted Admin Corr");
+  const coAdminMcpToken = await mintOAuthWriteToken(coAdminA, "CoAdmin Corr");
 
   // 1a. from_join member is blocked on MCP apply_context_correction (both card-only & segment move).
   const memberCardAttempt = await rpc("apply_context_correction", {

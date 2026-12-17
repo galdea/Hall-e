@@ -135,6 +135,34 @@ try
         var shared = (await account.SharedProjects(credentials.Token)).Items.Single();
         var sharedMeeting = (await account.SharedMeetingsFor(credentials.Token, shared)).Meetings.Single();
         Check((await account.SharedMeetingFor(credentials.Token, shared, sharedMeeting)).Meeting.TranscriptText == "Shared transcript", "Shared project transcript is accessible by scoped membership");
+
+        var requestsBeforeGated = mock.Requests.Count;
+        var gatedOff = await account.SharedContext(credentials.Token, sharedProjectsEnabled: false);
+        Check(!gatedOff.Enabled && gatedOff.Invitations.Length == 0 && gatedOff.Memberships.Length == 0 && mock.Requests.Count == requestsBeforeGated,
+            "SharedContext skips invitations/memberships requests when sharedProjects feature is false");
+
+        mock.NextStatus = System.Net.HttpStatusCode.Forbidden;
+        mock.NextBody = "{\"error\":\"shared_projects_disabled\"}";
+        var disabledFallback = await account.SharedContext(credentials.Token, sharedProjectsEnabled: true);
+        Check(!disabledFallback.Enabled && disabledFallback.Invitations.Length == 0 && disabledFallback.Memberships.Length == 0,
+            "SharedContext handles 403 shared_projects_disabled gracefully without throwing");
+
+        var guestBundle = await account.ProjectBundle(credentials.Token, "00000000-0000-0000-0000-000000000002", "owner");
+        Check(guestBundle.Schema == "imba.project_context.v2"
+            && guestBundle.ResolvedProjectId == "00000000-0000-0000-0000-000000000002"
+            && guestBundle.ResolvedRole == "guest"
+            && !guestBundle.CanExport
+            && guestBundle.ContextMarkdown == null
+            && guestBundle.TaskItems.Length == 1
+            && guestBundle.TaskItems[0].OwnerPersonId == "per_gab"
+            && guestBundle.DecisionItems.Length == 1
+            && guestBundle.IdeaItems.Length == 1
+            && guestBundle.EvidenceItems.Length == 1
+            && guestBundle.InterviewItems.Length == 1
+            && guestBundle.MeetingItems.Length == 2
+            && guestBundle.MeetingItems[0].Source == "owned"
+            && guestBundle.EmailItems.Length == 1,
+            "ProjectBundle decodes full imba.project_context.v2 guest payload with ownerPersonId, ideas, meetings, emails, and null markdown");
         var code = new string('b',64);
         var link = "https://account.example.test/calendar-sync/manage#" + code;
         mock.Link = link;
@@ -199,6 +227,7 @@ sealed class AccountMock : HttpMessageHandler
             path.EndsWith("/memberships/mine") ? "{\"memberships\":[{\"projectId\":\"00000000-0000-0000-0000-000000000002\",\"projectName\":\"Project\",\"ownerUserId\":\"owner\",\"status\":\"active\",\"role\":\"member\"}]}" :
             path.EndsWith("/meetings/shared") ? "{\"meetings\":[{\"meetingId\":\"00000000-0000-0000-0000-000000000003\",\"title\":\"Meeting\",\"startAt\":\"2026-01-01T00:00:00Z\"}]}" :
             path.EndsWith("/shared/00000000-0000-0000-0000-000000000003") ? "{\"meeting\":{\"meetingId\":\"00000000-0000-0000-0000-000000000003\",\"title\":\"Meeting\",\"startAt\":\"2026-01-01T00:00:00Z\",\"transcriptText\":\"Shared transcript\"}}" :
+            path.EndsWith("/bundle") ? "{\"schema\":\"imba.project_context.v2\",\"project\":{\"id\":\"00000000-0000-0000-0000-000000000002\",\"name\":\"Project\",\"role\":\"guest\",\"historicalScope\":\"from_join\"},\"capabilities\":{\"read\":true,\"write\":false,\"export\":false},\"implementationVerified\":true,\"counts\":{\"blocked\":0,\"openTasks\":1,\"completedTasks\":0,\"activeDecisions\":1,\"unverifiedClaims\":0,\"ideas\":1,\"pendingReview\":0,\"meetings\":2,\"emails\":1},\"entities\":{\"tasks\":[{\"id\":\"tsk_1\",\"title\":\"Check Windows\",\"status\":\"open\",\"ownerPersonId\":\"per_gab\",\"ownerName\":\"Gabriel\"}],\"decisions\":[{\"id\":\"dec_1\",\"kind\":\"technical_decision\",\"claimStatus\":\"accepted\",\"title\":\"Use v2\"}],\"ideas\":[{\"id\":\"ida_1\",\"title\":\"Weekly lint\",\"status\":\"exploring\"}],\"evidence\":[{\"id\":\"ev_1\",\"claimStatus\":\"implemented_verified\",\"title\":\"Verified\",\"untrusted\":true}],\"interviews\":[{\"id\":\"int_1\",\"claimStatus\":\"observed_need\",\"title\":\"Quote\",\"untrusted\":true}],\"meetings\":[{\"id\":\"mtg_1\",\"title\":\"Prod Sync\",\"date\":\"2026-12-17\",\"source\":\"owned\",\"initiatives\":[\"mcp-v2\"]},{\"id\":\"mtg_2\",\"title\":\"Shared Sync\",\"date\":\"2026-12-16\",\"source\":\"publication\",\"initiatives\":[]}],\"emails\":[{\"id\":\"eml_1\",\"subject\":\"Re: Auth\",\"summary\":\"Checked\",\"date\":\"2026-12-16\",\"untrusted\":true}]},\"contextMarkdown\":null,\"tasksMarkdown\":null,\"decisionsMarkdown\":null}" :
             path.EndsWith("/auth/email/start") ? "{\"challengeId\":\"challenge-1\"}" :
             path.EndsWith("/auth/email/verify") ? "{\"userId\":\"user\",\"token\":\"token\",\"expiresAt\":9999999999999}" :
             request.RequestUri!.AbsolutePath.EndsWith("/start") ? "{\"url\":\"https://accounts.google.com/o/oauth2/v2/auth?state=test\",\"pollToken\":\"poll\"}" :

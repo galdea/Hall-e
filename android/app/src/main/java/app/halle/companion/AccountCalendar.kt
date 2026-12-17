@@ -65,7 +65,16 @@ internal fun forgetPhoneRecordingState(context: Context, scope: String, recordin
     val storage = PrefsCalendarStorage(context, scope)
     PhoneTranscriptQueue(storage, AccountTranscriptCache(File(context.noBackupFilesDir, "phone-final-text/$scope")))
         .discard(recordingId)
-    check(storage.commit(mapOf("audio-$recordingId" to null, "promote-$recordingId" to null))) {
+    val cleanMeetingId = normalizeMeetingId(personalMeetingID(recordingId))
+    val edits = mutableMapOf<String, String?>(
+        "audio-$recordingId" to null,
+        "promote-$recordingId" to null,
+    )
+    if (cleanMeetingId.isNotEmpty()) {
+        edits["context-segments-$cleanMeetingId"] = null
+        edits["context-segments-meta-$cleanMeetingId"] = null
+    }
+    check(storage.commit(edits)) {
         "No se pudo limpiar lo que esta grabación dejó pendiente con tu cuenta Imba Context."
     }
 }
@@ -123,9 +132,11 @@ internal class AccountCalendar internal constructor(
     fun deleteOrphanedRecording(recordingId: String) { deleteLocalRecording(recordingId) }
     /** Deletes a phone recording, then its upload-queue entry. False, changing nothing, while it is still recording. */
     fun deleteLocalRecording(recordingId: String): Boolean {
+        val meetingId = media.find(recordingId)?.sourceEventKey ?: personalMeetingID(recordingId)
         if (!media.deleteRecording(recordingId)) return false
         discardUpload(recordingId)
         phoneTranscripts.discard(recordingId)
+        evictContextSegments(meetingId)
         return true
     }
     fun upload(id: String) = objectFor("audio-$id")
@@ -738,7 +749,20 @@ internal class AccountCalendar internal constructor(
         val version = reply.optNullableString("version")?.takeIf { it.matches(versionFormat) }
         check(storage.commit(mapOf("snapshot" to list.toString(), "version" to version,
             "google-bookings" to (reply.optJSONArray("pendingGoogleBookings") ?: JSONArray()).toString())))
+        for (row in list.objects()) {
+            val id = row.optString("id").trim()
+            if (id.isEmpty()) continue
+            if (row.optBoolean("deleted")) {
+                evictContextSegments(id)
+            } else if (row.has("contextSegments")) {
+                val rowOwner = row.optNullableString("ownerUserId")
+                val rowProject = AccountProject.read(row.optJSONObject("project"))?.id?.toString()
+                    ?: row.optNullableString("projectId")
+                cacheContextSegments(id, row.optJSONArray("contextSegments"), ownerUserId = rowOwner, projectId = rowProject)
+            }
+        }
         evictTranscripts()
+        evictStaleContextSegments()
         applyDeletedRecordings()
     }
 
@@ -912,6 +936,29 @@ internal class AccountCalendar internal constructor(
                 }
             }
         }
+        val ownMeetingIds = (
+            phoneRecordings().filter { recordingOwner(it) == session.scope }.map { normalizeMeetingId(personalMeetingID(it.id)) } +
+                mediaStore?.list(includeTrashed = true).orEmpty().mapNotNull { it.sourceEventKey?.let(::normalizeMeetingId) }
+            ).toSet()
+        val purgedLowerMeetings = (purgedMeetingIds + explicitMeetingIds).map(::normalizeMeetingId).filter { it.isNotEmpty() }.toSet()
+        var purgedCacheKeys = 0
+        for (key in storage.keys("context-segments-")) {
+            if (key.startsWith("context-segments-meta-")) continue
+            val mid = normalizeMeetingId(key.removePrefix("context-segments-"))
+            val meta = runCatching { storage.getString("context-segments-meta-$mid")?.let(::JSONObject) }.getOrNull()
+            val owner = meta?.optNullableString("ownerUserId")
+            val isOwnCapture = owner == session.userId || (owner == null && mid in ownMeetingIds && mid !in purgedLowerMeetings)
+            if (isOwnCapture) continue
+            val metaProjects = meta?.optJSONArray("projectIds")?.toNonBlankStringList().orEmpty().map { it.lowercase(Locale.ROOT) }.toSet()
+            val segmentProjects = runCatching { storage.getString(key)?.let(::JSONArray)?.objects() }.getOrNull().orEmpty()
+                .mapNotNull { it.optNullableString("project_id")?.lowercase(Locale.ROOT) }.toSet()
+            val matchesProject = lowerProjectId in metaProjects || lowerProjectId in segmentProjects
+            if (mid in purgedLowerMeetings || matchesProject) {
+                edits[key] = null
+                edits["context-segments-meta-$mid"] = null
+                purgedCacheKeys++
+            }
+        }
 
         val sharedPrefixes = listOf(
             "shared-bundle-",
@@ -923,7 +970,6 @@ internal class AccountCalendar internal constructor(
             "shared-outbox-",
             "shared-reconcile-",
         )
-        var purgedCacheKeys = 0
         for (prefix in sharedPrefixes) {
             for (key in storage.keys(prefix)) {
                 val suffix = key.removePrefix(prefix).lowercase(Locale.ROOT)
@@ -1483,6 +1529,169 @@ internal class AccountCalendar internal constructor(
         check(storage.commit(mapOf("snapshot" to JSONArray(snapshot).toString(), "version" to null)))
         evictTranscripts()
         return true
+    }
+
+    fun cachedContextSegments(meetingId: String): JSONArray? {
+        val clean = normalizeMeetingId(meetingId)
+        if (clean.isEmpty()) return null
+        val raw = storage.getString("context-segments-$clean", null) ?: return null
+        return runCatching { JSONArray(raw) }.getOrNull()?.takeIf { it.length() > 0 }
+    }
+
+    fun cacheContextSegments(
+        meetingId: String,
+        segments: JSONArray?,
+        ownerUserId: String? = null,
+        projectId: String? = null,
+    ) {
+        val clean = normalizeMeetingId(meetingId)
+        if (clean.isEmpty()) return
+        val nonEmpty = segments?.takeIf { it.length() > 0 }
+        if (nonEmpty == null) {
+            evictContextSegments(clean)
+            return
+        }
+        val matchingRow = cached().firstOrNull { normalizeMeetingId(it.optString("id")) == clean }
+        val resolvedOwner = ownerUserId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: matchingRow?.optNullableString("ownerUserId")
+            ?: session.userId
+        val projectIds = linkedSetOf<String>()
+        projectId?.trim()?.takeIf { it.isNotEmpty() }?.let(projectIds::add)
+        matchingRow?.let { row ->
+            (AccountProject.read(row.optJSONObject("project"))?.id?.toString() ?: row.optNullableString("projectId"))
+                ?.trim()?.takeIf { it.isNotEmpty() }?.let(projectIds::add)
+        }
+        nonEmpty.objects().forEach { seg ->
+            seg.optNullableString("project_id")?.trim()?.takeIf { it.isNotEmpty() }?.let(projectIds::add)
+        }
+        val meta = JSONObject()
+            .put("ownerUserId", resolvedOwner)
+            .put("projectIds", JSONArray(projectIds.toList()))
+        check(storage.commit(mapOf(
+            "context-segments-$clean" to nonEmpty.toString(),
+            "context-segments-meta-$clean" to meta.toString(),
+        ))) { "Phone storage is unavailable." }
+    }
+
+    fun evictContextSegments(meetingId: String) {
+        val clean = normalizeMeetingId(meetingId)
+        if (clean.isEmpty()) return
+        check(storage.commit(mapOf(
+            "context-segments-$clean" to null,
+            "context-segments-meta-$clean" to null,
+        ))) { "Phone storage is unavailable." }
+    }
+
+    internal fun evictStaleContextSegments() {
+        val hasSnapshot = storage.getString("snapshot", null) != null
+        val rows = cached()
+        val deletedIds = rows.filter { it.optBoolean("deleted") }.map { normalizeMeetingId(it.optString("id")) }.toSet()
+        val activeIds = rows.filterNot { it.optBoolean("deleted") }.map { normalizeMeetingId(it.optString("id")) }.toSet()
+        val localActiveIds = (
+            phoneRecordings().filter { it.trashedAtMs == null }.map { normalizeMeetingId(personalMeetingID(it.id)) } +
+                mediaStore?.list()?.filter { it.trashedAtMs == null }.orEmpty().mapNotNull { it.sourceEventKey?.let(::normalizeMeetingId) }
+            ).toSet()
+        val edits = mutableMapOf<String, String?>()
+        for (key in storage.keys("context-segments-")) {
+            val mid = normalizeMeetingId(
+                if (key.startsWith("context-segments-meta-")) key.removePrefix("context-segments-meta-")
+                else key.removePrefix("context-segments-")
+            )
+            val isDeleted = mid in deletedIds
+            val isMissingFromAuthoritativeSnapshot = hasSnapshot && mid !in activeIds && mid !in localActiveIds && pending(mid) == null
+            if (isDeleted || isMissingFromAuthoritativeSnapshot) {
+                edits["context-segments-$mid"] = null
+                edits["context-segments-meta-$mid"] = null
+            }
+        }
+        if (edits.isNotEmpty()) {
+            check(storage.commit(edits)) { "Phone storage is unavailable." }
+        }
+    }
+
+    fun refreshMeetingContextSegments(
+        meetingId: String,
+        request: (String, String, JSONObject?, ByteArray?) -> JSONObject,
+    ): JSONArray {
+        val clean = normalizeMeetingId(meetingId)
+        require(clean.isNotEmpty()) { "meeting_id_required" }
+        val encoded = URLEncoder.encode(clean, "UTF-8").replace("+", "%20")
+        val reply = request("/context/meetings/$encoded", "GET", null, null)
+        val segments = reply.optJSONArray("segments") ?: JSONArray()
+        cacheContextSegments(clean, segments, ownerUserId = reply.optNullableString("ownerUserId"))
+        return segments
+    }
+
+    /** Best-effort pull of post-meeting context segments for recent meetings with transcripts. */
+    fun refreshRecentContextSegments(
+        request: (String, String, JSONObject?, ByteArray?) -> JSONObject,
+        maxMeetings: Int = 8,
+    ) {
+        val candidates = cached()
+            .filter { row ->
+                !row.optBoolean("deleted") &&
+                    (row.optJSONArray("recordings")?.objects()?.any {
+                        inlineTranscript(it) != null || hasRemoteTranscript(it)
+                    } == true)
+            }
+            .sortedByDescending { it.optString("startAt") }
+            .take(maxMeetings)
+        for (row in candidates) {
+            val id = row.optString("id").trim()
+            if (id.isEmpty()) continue
+            try {
+                refreshMeetingContextSegments(id, request)
+            } catch (error: AccountHttpError) {
+                if (error.status == 401) throw error
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun confirmContextSegment(
+        meetingId: String,
+        targetProjectId: String,
+        segmentIds: List<String>,
+        initiativeTag: String? = null,
+        matchPhrases: List<String> = emptyList(),
+        notes: String = "",
+        ownerUserId: String? = null,
+        request: (String, String, JSONObject?, ByteArray?) -> JSONObject,
+    ): JSONObject {
+        val cleanTarget = targetProjectId.trim()
+        require(cleanTarget.isNotEmpty()) { "Selecciona un proyecto válido." }
+        val cleanMeetingId = normalizeMeetingId(meetingId)
+        val cleanSegments = segmentIds.map { it.trim() }.filter { it.isNotEmpty() }
+        val cleanPhrases = matchPhrases.map { it.trim() }.filter { it.isNotEmpty() }
+        val body = JSONObject()
+            .put("targetProjectId", cleanTarget)
+            .apply {
+                if (cleanMeetingId.isNotEmpty()) put("meetingId", cleanMeetingId)
+                if (cleanSegments.isNotEmpty()) put("segmentIds", JSONArray(cleanSegments))
+                initiativeTag?.trim()?.takeIf { it.isNotEmpty() }?.let { put("initiativeTag", it) }
+                if (cleanPhrases.isNotEmpty()) put("matchPhrases", JSONArray(cleanPhrases))
+                if (notes.isNotBlank()) put("notes", notes.trim())
+                ownerUserId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("ownerUserId", it) }
+            }
+        val reply = request("/context/corrections", "POST", body, null)
+        if (cleanMeetingId.isNotEmpty() && cleanSegments.isNotEmpty()) {
+            val segSet = cleanSegments.toSet()
+            val updated = JSONArray()
+            cachedContextSegments(cleanMeetingId)?.objects()?.forEach { seg ->
+                val copy = JSONObject(seg.toString())
+                if (copy.optString("id") in segSet) {
+                    copy.put("segment_kind", "project_topic")
+                    copy.put("project_id", cleanTarget)
+                    copy.put("routing_status", "user_confirmed")
+                    copy.put("confidence", 1.0)
+                    copy.put("suggested_new_project_name", JSONObject.NULL)
+                    initiativeTag?.trim()?.takeIf { it.isNotEmpty() }?.let { copy.put("initiative_tag", it) }
+                }
+                updated.put(copy)
+            }
+            if (updated.length() > 0) cacheContextSegments(cleanMeetingId, updated, ownerUserId = ownerUserId, projectId = cleanTarget)
+        }
+        return reply
     }
 
     private fun permanent(status: Int) = permanentAccountFailure(status)

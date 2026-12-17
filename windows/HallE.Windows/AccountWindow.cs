@@ -24,6 +24,7 @@ internal sealed class AccountWindow : Window
     private readonly StackPanel panel = new() { Margin = new Thickness(20) };
     private readonly TextBlock status = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 8) };
     private readonly StackPanel calendarSyncSection = new() { Margin = new Thickness(0, 12, 0, 4), Visibility = Visibility.Collapsed };
+    private readonly StackPanel sharedProjectsSection = new() { Visibility = Visibility.Collapsed };
     private readonly TextBlock calendarSyncStatus = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 4) };
     private readonly TextBox email = new();
     private readonly TextBox code = new() { MaxLength = 8 };
@@ -39,6 +40,7 @@ internal sealed class AccountWindow : Window
     private readonly TextBox projectName = new();
     private readonly Func<AccountMeeting, Task<bool>>? joinAndRecord;
     private bool calendarSyncAvailable;
+    private bool sharedProjectsAvailable;
     private bool calendarSyncBrowserPendingReturn;
 
     public AccountWindow(LibraryStore library, Func<AccountMeeting, Task<bool>>? joinAndRecord = null)
@@ -76,7 +78,8 @@ internal sealed class AccountWindow : Window
         Render();
         Loaded += async (_, _) => await Run(async () => { if (session != null) await Refresh(); else { methods = await client.Methods(); Render(); } });
     }
-    private void Label(string text) => panel.Children.Add(new TextBlock { Text = text, Margin = new Thickness(0, 12, 0, 4), FontWeight = FontWeights.SemiBold });
+    private void Label(string text) => Label(panel, text);
+    private void Label(Panel parent, string text) => parent.Children.Add(new TextBlock { Text = text, Margin = new Thickness(0, 12, 0, 4), FontWeight = FontWeights.SemiBold });
     private void MutedNote(string text)
     {
         var note = new TextBlock { Text = text, FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0) };
@@ -172,20 +175,23 @@ internal sealed class AccountWindow : Window
                         ? (IsSpanish ? "Protección de Outlook clásico activada." : "Classic Outlook availability sharing is on.")
                         : (IsSpanish ? "Se detuvieron los bloques de Outlook clásico." : "Classic Outlook blocks stopped.");
                 });
-        Button(T("Sign out", "Cerrar sesión"), async () => { var token = session.Token; store.Clear(); session = null; transcript.Clear(); projects.ItemsSource = null; meetings.ItemsSource = null; upcomingMeetings.ItemsSource = null; recordings.ItemsSource = null; invitations.ItemsSource = null; sharedProjects.ItemsSource = null; sharedMeetings.ItemsSource = null; Render(); try { await client.Logout(token); status.Text = T("Signed out.", "Sesión cerrada."); } catch { status.Text = T("Signed out on this device. The service could not revoke the session; try again when online.", "Sesión cerrada en este equipo. El servicio no pudo revocar la sesión; inténtalo de nuevo cuando tengas conexión."); } });
-        Label(T("Invitations", "Invitaciones")); panel.Children.Add(invitations);
-        Button(T("Accept selected invitation…", "Aceptar la invitación seleccionada…"), async () => {
+        Button(T("Sign out", "Cerrar sesión"), async () => { var token = session.Token; store.Clear(); session = null; sharedProjectsAvailable = false; transcript.Clear(); projects.ItemsSource = null; meetings.ItemsSource = null; upcomingMeetings.ItemsSource = null; recordings.ItemsSource = null; invitations.ItemsSource = null; sharedProjects.ItemsSource = null; sharedMeetings.ItemsSource = null; Render(); try { await client.Logout(token); status.Text = T("Signed out.", "Sesión cerrada."); } catch { status.Text = T("Signed out on this device. The service could not revoke the session; try again when online.", "Sesión cerrada en este equipo. El servicio no pudo revocar la sesión; inténtalo de nuevo cuando tengas conexión."); } });
+        sharedProjectsSection.Children.Clear();
+        Label(sharedProjectsSection, T("Invitations", "Invitaciones")); sharedProjectsSection.Children.Add(invitations);
+        Button(sharedProjectsSection, T("Accept selected invitation…", "Aceptar la invitación seleccionada…"), async () => {
             if (invitations.SelectedItem is not Invitation invite) throw new InvalidOperationException(T("Choose an invitation.", "Elige una invitación."));
             var detail = T($"Join ‘{invite.ProjectName}’ as {AccountLabels.Role(invite.Role)}?", $"¿Unirte a ‘{invite.ProjectName}’ como {AccountLabels.Role(invite.Role)}?") + "\n\n" + T("Invited by: ", "Invitación de: ") + (invite.InviterName ?? invite.InviterEmail ?? T("Unknown", "Desconocido")) + "\n" + (invite.RequiresApproval ? T("The project owner must approve your request. ", "Quien administra el proyecto debe aprobar tu solicitud. ") : "") + (invite.SharesMeetings ? T("This project shares meetings according to your access.", "Este proyecto comparte reuniones según tu acceso.") : T("Meeting sharing is currently off.", "Compartir reuniones está desactivado por ahora."));
             if (MessageBox.Show(this, detail, T("Accept invitation", "Aceptar invitación"), MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
             await client.AcceptInvitation(session.Token, invite.InvitationId); await Refresh(); status.Text = T("Invitation accepted; approval may be required.", "Invitación aceptada; puede requerir aprobación.");
         }, canRun: () => invitations.SelectedItem is Invitation);
-        Label(T("Shared projects", "Proyectos compartidos")); panel.Children.Add(sharedProjects);
-        Button(T("Show selected shared project meetings", "Ver reuniones del proyecto compartido"), async () => { if (sharedProjects.SelectedItem is not Membership p || p.Status != "active") throw new InvalidOperationException(T("Choose an active shared project.", "Elige un proyecto compartido activo.")); sharedMeetings.ItemsSource = (await client.SharedMeetingsFor(session.Token, p)).Meetings; transcript.Clear(); UpdateActionStates(); },
+        Label(sharedProjectsSection, T("Shared projects", "Proyectos compartidos")); sharedProjectsSection.Children.Add(sharedProjects);
+        Button(sharedProjectsSection, T("Show selected shared project meetings", "Ver reuniones del proyecto compartido"), async () => { if (sharedProjects.SelectedItem is not Membership p || p.Status != "active") throw new InvalidOperationException(T("Choose an active shared project.", "Elige un proyecto compartido activo.")); sharedMeetings.ItemsSource = (await client.SharedMeetingsFor(session.Token, p)).Meetings; transcript.Clear(); UpdateActionStates(); },
             canRun: () => sharedProjects.SelectedItem is Membership { Status: "active" });
-        Label(T("Shared meetings", "Reuniones compartidas")); panel.Children.Add(sharedMeetings);
-        Button(T("Open shared meeting transcript", "Abrir transcripción compartida"), async () => { if (sharedProjects.SelectedItem is not Membership p || sharedMeetings.SelectedItem is not SharedMeeting m) throw new InvalidOperationException(T("Choose a shared project and meeting.", "Elige un proyecto y una reunión compartidos.")); var detail = (await client.SharedMeetingFor(session.Token, p, m)).Meeting; transcript.Text = detail.TranscriptText ?? ""; },
+        Label(sharedProjectsSection, T("Shared meetings", "Reuniones compartidas")); sharedProjectsSection.Children.Add(sharedMeetings);
+        Button(sharedProjectsSection, T("Open shared meeting transcript", "Abrir transcripción compartida"), async () => { if (sharedProjects.SelectedItem is not Membership p || sharedMeetings.SelectedItem is not SharedMeeting m) throw new InvalidOperationException(T("Choose a shared project and meeting.", "Elige un proyecto y una reunión compartidos.")); var detail = (await client.SharedMeetingFor(session.Token, p, m)).Meeting; transcript.Text = detail.TranscriptText ?? ""; },
             canRun: () => sharedProjects.SelectedItem is Membership && sharedMeetings.SelectedItem is SharedMeeting);
+        sharedProjectsSection.Visibility = sharedProjectsAvailable ? Visibility.Visible : Visibility.Collapsed;
+        panel.Children.Add(sharedProjectsSection);
         sharedProjects.SelectionChanged -= SharedProjectChanged; sharedProjects.SelectionChanged += SharedProjectChanged;
         Label(T("Projects", "Proyectos")); panel.Children.Add(projects); panel.Children.Add(projectName);
         Button(T("Create account project", "Crear proyecto en la cuenta"), async () => { var name = projectName.Text.Trim(); if (name.Length == 0) throw new InvalidOperationException(T("Enter a project name.", "Escribe un nombre de proyecto.")); await client.CreateProject(session.Token, name); projectName.Clear(); await Refresh(); },
@@ -234,8 +240,12 @@ internal sealed class AccountWindow : Window
         if (fresh.UserId != session.UserId || fresh.ExpiresAt <= DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()) throw new InvalidDataException(T("The account service returned an invalid session.", "El servicio de cuenta devolvió una sesión no válida."));
         session = session with { ExpiresAt = fresh.ExpiresAt }; store.Save(new AccountSession(origin, session));
         var p = await client.Projects(session.Token); var m = await client.Meetings(session.Token);
-        var invites = await client.PendingInvitations(session.Token); var shared = await client.SharedProjects(session.Token);
-        invitations.ItemsSource = invites.Items; sharedProjects.ItemsSource = shared.Items;
+        var sharedState = await client.SharedContext(session.Token, fresh.Features?.SharedProjects == true);
+        sharedProjectsAvailable = sharedState.Enabled;
+        invitations.ItemsSource = sharedState.Invitations;
+        sharedProjects.ItemsSource = sharedState.Memberships;
+        if (!sharedState.Enabled) sharedMeetings.ItemsSource = null;
+        sharedProjectsSection.Visibility = sharedProjectsAvailable ? Visibility.Visible : Visibility.Collapsed;
         projects.ItemsSource = p.Projects.Where(x => !x.Deleted && !x.Archived).ToArray();
         var availableMeetings = m.Meetings.Where(x => !x.Deleted).ToArray();
         meetings.ItemsSource = availableMeetings;

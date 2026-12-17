@@ -455,15 +455,21 @@ internal data class SharedProjectBundle(
     val technicalEvidence: List<ContextItem>,
     val technicalDecisions: List<ContextItem>,
     val stakeholderInterviews: List<ContextItem>,
-    val contextMarkdown: String,
-    val tasksMarkdown: String,
-    val decisionsMarkdown: String,
-    val projectMarkdown: String,
+    val contextMarkdown: String? = null,
+    val tasksMarkdown: String? = null,
+    val decisionsMarkdown: String? = null,
+    val projectMarkdown: String? = null,
+    val schema: String? = null,
+    val canExport: Boolean = role != SharedProjectRole.GUEST,
+    val counts: JSONObject? = null,
+    val truncated: JSONObject? = null,
+    val tasks: List<JSONObject> = emptyList(),
 ) {
     val allItems: List<ContextItem>
         get() = technicalEvidence + technicalDecisions + stakeholderInterviews
 
     fun toJson(): JSONObject = JSONObject()
+        .apply { schema?.let { put("schema", it) } }
         .put("projectId", projectId)
         .put("projectName", projectName)
         .put("ownerUserId", ownerUserId)
@@ -471,39 +477,116 @@ internal data class SharedProjectBundle(
         .put("historicalScope", historicalScope.wire)
         .put("publicationsCount", publicationsCount)
         .put("implementationVerified", implementationVerified)
+        .put("capabilities", JSONObject().put("export", canExport))
+        .apply { counts?.let { put("counts", it) } }
+        .apply { truncated?.let { put("truncated", it) } }
+        .apply { if (tasks.isNotEmpty()) put("tasks", JSONArray(tasks)) }
         .put("technical_evidence", JSONArray(technicalEvidence.map { it.toJson() }))
         .put("technical_decisions", JSONArray(technicalDecisions.map { it.toJson() }))
         .put("stakeholder_interviews", JSONArray(stakeholderInterviews.map { it.toJson() }))
-        .put("contextMarkdown", contextMarkdown)
-        .put("tasksMarkdown", tasksMarkdown)
-        .put("decisionsMarkdown", decisionsMarkdown)
-        .put("projectMarkdown", projectMarkdown)
+        .put("contextMarkdown", contextMarkdown ?: JSONObject.NULL)
+        .put("tasksMarkdown", tasksMarkdown ?: JSONObject.NULL)
+        .put("decisionsMarkdown", decisionsMarkdown ?: JSONObject.NULL)
+        .put("projectMarkdown", projectMarkdown ?: JSONObject.NULL)
 
     companion object {
+        private fun parseEntityItems(
+            primary: JSONArray?,
+            hierarchyFallback: JSONArray?,
+            entitiesFallback: JSONArray?,
+            defaultKind: ContextArtifactKind,
+            projectId: String,
+            ownerUserId: String,
+        ): List<ContextItem> {
+            val sourceArray = primary ?: hierarchyFallback ?: entitiesFallback ?: return emptyList()
+            return sourceArray.objects().mapNotNull { raw ->
+                ContextItem.fromJson(raw) ?: run {
+                    val normalized = JSONObject(raw.toString())
+                    if (!normalized.has("artifactKind") || normalized.optString("artifactKind").isBlank()) {
+                        normalized.put("artifactKind", defaultKind.wire)
+                    }
+                    if (!normalized.has("projectId")) normalized.put("projectId", projectId)
+                    if (!normalized.has("ownerUserId")) normalized.put("ownerUserId", ownerUserId)
+                    if (!normalized.has("supersedesItemId") && normalized.has("supersedesId")) {
+                        normalized.put("supersedesItemId", normalized.opt("supersedesId"))
+                    }
+                    if (!normalized.has("addressesItemId") && normalized.has("addressesId")) {
+                        normalized.put("addressesItemId", normalized.opt("addressesId"))
+                    }
+                    if (!normalized.has("untrustedEvidence") && normalized.has("untrusted")) {
+                        normalized.put("untrustedEvidence", normalized.optBoolean("untrusted", false))
+                    }
+                    normalized.optJSONObject("source")?.let { src ->
+                        if (!normalized.has("sourceType")) normalized.put("sourceType", src.optString("type"))
+                        if (!normalized.has("sourceId")) normalized.put("sourceId", src.optString("id"))
+                        if (!normalized.has("occurredAt")) normalized.put("occurredAt", src.opt("occurredAt"))
+                    }
+                    ContextItem.fromJson(normalized)
+                }
+            }
+        }
+
         fun fromJson(json: JSONObject): SharedProjectBundle {
+            val projectObj = json.optJSONObject("project")
+            val projectId = json.optNullableString("projectId") ?: projectObj?.optNullableString("id").orEmpty()
+            val projectName = json.optNullableString("projectName") ?: projectObj?.optNullableString("name").orEmpty()
+            val ownerUserId = json.optNullableString("ownerUserId") ?: projectObj?.optNullableString("ownerUserId").orEmpty()
+            val role = SharedProjectRole.fromWire(
+                json.optNullableString("role") ?: projectObj?.optNullableString("role").orEmpty()
+            ) ?: SharedProjectRole.GUEST
+            val historicalScope = HistoricalScope.fromWire(
+                json.optNullableString("historicalScope") ?: projectObj?.optNullableString("historicalScope").orEmpty()
+            ) ?: HistoricalScope.FROM_JOIN
             val hierarchy = json.optJSONObject("epistemicHierarchy")
-            val evidenceJson = json.optJSONArray("technical_evidence")
-                ?: hierarchy?.optJSONArray("technical_evidence")
-            val decisionsJson = json.optJSONArray("technical_decisions")
-                ?: hierarchy?.optJSONArray("technical_decisions")
-            val interviewsJson = json.optJSONArray("stakeholder_interviews")
-                ?: hierarchy?.optJSONArray("stakeholder_interviews")
+            val entities = json.optJSONObject("entities")
+            val capabilities = json.optJSONObject("capabilities")
+            val canExport = if (capabilities != null && capabilities.has("export")) {
+                capabilities.optBoolean("export", role != SharedProjectRole.GUEST)
+            } else {
+                role != SharedProjectRole.GUEST
+            }
             return SharedProjectBundle(
-                projectId = json.optString("projectId"),
-                projectName = json.optString("projectName"),
-                ownerUserId = json.optString("ownerUserId"),
-                role = SharedProjectRole.fromWire(json.optString("role")) ?: SharedProjectRole.GUEST,
-                historicalScope = HistoricalScope.fromWire(json.optString("historicalScope")) ?: HistoricalScope.FROM_JOIN,
+                projectId = projectId,
+                projectName = projectName,
+                ownerUserId = ownerUserId,
+                role = role,
+                historicalScope = historicalScope,
                 publicationsCount = json.optInt("publicationsCount", 0),
                 implementationVerified = json.optBoolean("implementationVerified",
                     hierarchy?.optBoolean("implementationVerified", false) == true),
-                technicalEvidence = evidenceJson?.objects().orEmpty().mapNotNull(ContextItem::fromJson),
-                technicalDecisions = decisionsJson?.objects().orEmpty().mapNotNull(ContextItem::fromJson),
-                stakeholderInterviews = interviewsJson?.objects().orEmpty().mapNotNull(ContextItem::fromJson),
-                contextMarkdown = json.optString("contextMarkdown"),
-                tasksMarkdown = json.optString("tasksMarkdown"),
-                decisionsMarkdown = json.optString("decisionsMarkdown"),
-                projectMarkdown = json.optString("projectMarkdown"),
+                technicalEvidence = parseEntityItems(
+                    json.optJSONArray("technical_evidence"),
+                    hierarchy?.optJSONArray("technical_evidence"),
+                    entities?.optJSONArray("evidence"),
+                    ContextArtifactKind.TECHNICAL_EVIDENCE,
+                    projectId,
+                    ownerUserId,
+                ),
+                technicalDecisions = parseEntityItems(
+                    json.optJSONArray("technical_decisions"),
+                    hierarchy?.optJSONArray("technical_decisions"),
+                    entities?.optJSONArray("decisions"),
+                    ContextArtifactKind.TECHNICAL_DECISION,
+                    projectId,
+                    ownerUserId,
+                ),
+                stakeholderInterviews = parseEntityItems(
+                    json.optJSONArray("stakeholder_interviews"),
+                    hierarchy?.optJSONArray("stakeholder_interviews"),
+                    entities?.optJSONArray("interviews"),
+                    ContextArtifactKind.STAKEHOLDER_INTERVIEW,
+                    projectId,
+                    ownerUserId,
+                ),
+                contextMarkdown = json.optNullableString("contextMarkdown"),
+                tasksMarkdown = json.optNullableString("tasksMarkdown"),
+                decisionsMarkdown = json.optNullableString("decisionsMarkdown"),
+                projectMarkdown = json.optNullableString("projectMarkdown"),
+                schema = json.optNullableString("schema"),
+                canExport = canExport,
+                counts = json.optJSONObject("counts"),
+                truncated = json.optJSONObject("truncated"),
+                tasks = (entities?.optJSONArray("tasks") ?: json.optJSONArray("tasks"))?.objects().orEmpty(),
             )
         }
     }
@@ -603,5 +686,7 @@ internal fun sharedProjectPayload(
         .put("items", JSONArray(items.map { it.toJson() }))
         .put("publicationsCount", bundle?.publicationsCount ?: 0)
         .put("implementationVerified", bundle?.implementationVerified == true)
+        .put("canExport", bundle?.canExport ?: ((memberships?.role ?: bundle?.role ?: SharedProjectRole.OWNER) != SharedProjectRole.GUEST))
+        .apply { bundle?.counts?.let { put("counts", it) } }
     return JSONObject().put("sharedProject", state)
 }

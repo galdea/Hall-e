@@ -28,6 +28,8 @@ Solo la última variante produce un IPA firmado para los equipos incluidos en el
 swiftc -parse-as-library ios/AccountAPI.swift ios/Tests/AccountCheck.swift -o /tmp/imba-account && /tmp/imba-account
 swiftc ios/Library.swift ios/Tests/main.swift -o /tmp/imba-library && /tmp/imba-library
 swiftc -parse-as-library ios/Transcription.swift ios/Tests/SpeechCheck.swift -o /tmp/imba-speech && /tmp/imba-speech
+swiftc -parse-as-library ios/LocalCalendarProtection.swift ios/Tests/LocalCalendarProtectionCheck.swift -o /tmp/imba-local-cal && /tmp/imba-local-cal
+swiftc -parse-as-library ios/SilenceReminder.swift ios/MeetingLink.swift ios/Tests/SilenceReminderCheck.swift -o /tmp/imba-silence && /tmp/imba-silence
 ```
 
 Antes de distribuir, verificar en iPhone el permiso denegado, la grabación con bloqueo de pantalla, interrupciones, reproducción tras reiniciar, revisión de calendario y exportación. Validar el flujo bilingüe con audio autorizado. Una firma de desarrollo no habilita TestFlight ni App Store.

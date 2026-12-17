@@ -700,6 +700,23 @@ tag halle-app
 									<ic-project-field kind='account' meeting=model.chosen!>
 								else
 									<ic-project-field kind='local'>
+						let contextRec = (!model.chosen!.calendar) ? model.contextRecommendationFor(model.chosen!) : null
+						if contextRec
+							<section.panel.context-review-panel aria-label='Proyectos detectados en la reunión'>
+								<span.field-label> 'Proyectos detectados'
+								if contextRec.autoAssignedProjects.length > 0
+									<p.muted> "Asignados: {contextRec.autoAssignedProjects.join(', ')}"
+								for item in contextRec.pendingItems
+									let targetId = item.suggestedProjectId or model.chosen!.accountProject
+									<div.context-review-item>
+										<div>
+											<strong> item.title
+											if item.suggestedProjectName
+												<p.muted> "Sugerido: {item.suggestedProjectName} ({item.confidencePercent}%)"
+											elif item.suggestedNewProjectName
+												<p.muted> "Proyecto nuevo sugerido: {item.suggestedNewProjectName} ({item.confidencePercent}%)"
+										if targetId
+											<button.button.quiet type='button' @click=model.confirmContextSegment(model.chosen!,item,targetId)> 'Confirmar y aprender'
 						if model.sharedProjectsEnabled! and model.chosen!.accountProject
 							let vis = model.meetingVisibilityFor(model.chosen!)
 							let isOverride = vis.visibilityMode == 'private_override'

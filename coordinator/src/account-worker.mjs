@@ -82,7 +82,7 @@ async function route(request, env, ctx) {
   if (url.pathname.startsWith(INVITATION_PREFIX)) return publicInvitationRoute(request, env, url.pathname);
   // The MCP endpoint is a single path outside the versioned API, because its clients are told one
   // URL and the protocol fixes the rest. It takes an agent token, never a session bearer.
-  if (url.pathname === MCP_PATH) return mcpRoute(request, env);
+  if (url.pathname === MCP_PATH || url.pathname === `${MCP_PATH}/`) return mcpRoute(request, env);
   const oauthPublic = await mcpOAuthPublicRoute(request, env, url.pathname);
   if (oauthPublic) return oauthPublic;
   // The Android App Link statement file. Android fetches it over HTTPS with no redirect, which is

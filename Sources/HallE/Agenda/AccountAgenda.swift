@@ -592,15 +592,23 @@ struct AccountAPI {
         return URLSession(configuration: config, delegate: AccountRedirectPolicy(), delegateQueue: nil)
     }()
 
+    static func isLoopbackHost(_ host: String) -> Bool {
+        let lower = host.lowercased()
+        return lower == "127.0.0.1" || lower == "localhost" || lower == "::1" || lower == "[::1]"
+    }
+
     static func origin(_ input: String) throws -> URL {
         let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard var c = URLComponents(string: value), c.scheme?.lowercased() == "https",
-              let host = c.host, !host.isEmpty, c.user == nil, c.password == nil, c.query == nil,
+        guard var c = URLComponents(string: value),
+              let scheme = c.scheme?.lowercased(),
+              let host = c.host, !host.isEmpty,
+              scheme == "https" || (scheme == "http" && isLoopbackHost(host)),
+              c.user == nil, c.password == nil, c.query == nil,
               c.fragment == nil, ["", "/", "/account/v1", "/account/v1/"].contains(c.path) else { throw AccountAgendaError.origin }
         c.host = host.lowercased()
-        c.scheme = "https"
+        c.scheme = scheme
         c.path = ""
-        if c.port == 443 { c.port = nil }
+        if (scheme == "https" && c.port == 443) || (scheme == "http" && c.port == 80) { c.port = nil }
         guard let origin = c.url else { throw AccountAgendaError.origin }
         return origin
     }
