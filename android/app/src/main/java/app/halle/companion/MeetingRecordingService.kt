@@ -1077,6 +1077,8 @@ internal class RecordingBluetoothAudioRouter(
         private set
     var routedDeviceId: Int? = null
         private set
+    var routedDeviceType: Int? = null
+        private set
 
     fun syncRoute(): Boolean {
         if (sdkInt >= Build.VERSION_CODES.S) {
@@ -1087,11 +1089,12 @@ internal class RecordingBluetoothAudioRouter(
             val devices = runCatching { audioManager.availableCommunicationDevices }.getOrNull().orEmpty()
             val btDevice = selectPreferredBluetoothDevice(devices)
             if (btDevice != null) {
-                val currentId = runCatching { audioManager.communicationDevice?.id }.getOrNull()
-                if (!isBluetoothRouteActive || routedDeviceId != btDevice.id || currentId != btDevice.id) {
+                val current = runCatching { audioManager.communicationDevice }.getOrNull()
+                if (!isBluetoothRouteActive || routedDeviceId != btDevice.id || routedDeviceType != btDevice.type || current?.id != btDevice.id || current.type != btDevice.type) {
                     val applied = runCatching { audioManager.setCommunicationDevice(btDevice) }.getOrDefault(false)
                     isBluetoothRouteActive = applied
                     routedDeviceId = if (applied) btDevice.id else null
+                    routedDeviceType = if (applied) btDevice.type else null
                 }
                 return isBluetoothRouteActive
             }
@@ -1132,5 +1135,6 @@ internal class RecordingBluetoothAudioRouter(
         }
         isBluetoothRouteActive = false
         routedDeviceId = null
+        routedDeviceType = null
     }
 }
