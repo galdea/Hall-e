@@ -602,7 +602,11 @@ test("extractCanonicalOwners splits compound owners, collapses aliases, and filt
   assert.deepEqual(matched.map(r => r.repo_full_name), ["IMBA-cl/southwestai", "IMBA-cl/terra"]);
 });
 
-import { buildEmailContextQueryPlan } from "../src/account-context-engine.mjs";
+import {
+  buildEmailContextQueryPlan,
+  evaluateScheduledMeetingMatch,
+  isGenericCallTitle,
+} from "../src/account-context-engine.mjs";
 
 test("buildEmailContextQueryPlan enforces ±14d meeting context, 6m/40-thread backfill, and protects shared team addresses", () => {
   assert.equal(canonicalizePersonName("Speaker 5)", []), null);
@@ -634,4 +638,132 @@ test("buildEmailContextQueryPlan enforces ±14d meeting context, 6m/40-thread ba
   assert.deepEqual(backfillPlan.exclusiveAddresses, ["cliente@tamango.cl"]);
   assert.deepEqual(backfillPlan.sharedAddressesRequiringKeywords, ["jp@imba.cl"]);
   assert.ok(backfillPlan.requiredKeywordsForShared.includes("Tamango"));
+});
+
+test("WhatsApp User Story: generic titles are ignored and nearby scheduled meetings link strictly on substantive evidence", async () => {
+  const projectsWithRumbo = [
+    ...sampleProjects,
+    {
+      id: "rumbo",
+      name: "Rumbo",
+      organizationName: "Rumbo",
+      summary: "Bot de WhatsApp",
+      keyEntities: ["WhatsApp", "bot"],
+      domains: ["rumbo.cl"],
+    },
+  ];
+
+  // Case 4: Generic "WhatsApp call" title must NEVER bias recommendPreMeetingProject toward "rumbo".
+  assert.equal(isGenericCallTitle("WhatsApp call"), true);
+  assert.equal(isGenericCallTitle("Revisión Accurate"), false);
+  const genericRec = recommendPreMeetingProject({
+    title: "WhatsApp call",
+    description: "",
+    attendees: [],
+    projects: projectsWithRumbo,
+    people: samplePeople,
+  });
+  assert.equal(genericRec.recommendedProjectId, null);
+
+  const nearbyAccurate = [
+    {
+      dedupKey: "account:acc-1:accurate-1330",
+      title: "Revisión Accurate",
+      startTs: "2026-12-16T16:30:00.000Z",
+      endTs: "2026-12-16T17:30:00.000Z",
+      minutesDelta: 1,
+      attendees: [
+        { name: "Sebastián", email: "sebastian@getaccurate.cl" },
+        { name: "Álvaro", email: "alvaro@getaccurate.cl" },
+      ],
+      recommendedProjectId: "accurate",
+      recommendedProjectName: "Accurate",
+    },
+  ];
+
+  // Case 1: WhatsApp call 1 min before scheduled Accurate meeting with Sebastián & Álvaro + Accurate context -> auto_link + auto_assigned.
+  let seenPrompt = "";
+  const mockAutoFetch = async (_url, opts) => {
+    const req = JSON.parse(opts.body);
+    seenPrompt = req.messages[1].content;
+    return new Response(JSON.stringify({
+      choices: [{
+        message: {
+          content: JSON.stringify({
+            banter_ratio: 0.05,
+            speakers: [
+              { speaker_label: "Speaker 1", inferred_name: "Sebastián", confidence: 0.92, evidence: "Saludo directo a Seba" },
+              { speaker_label: "Speaker 2", inferred_name: "Álvaro", confidence: 0.9, evidence: "Confirmó entrega Accurate" },
+            ],
+            matched_scheduled_meeting: {
+              dedup_key: "account:acc-1:accurate-1330",
+              confidence: 0.91,
+              evidence_signals: ["participants", "project_context"],
+              evidence: "Participan Sebastián y Álvaro revisando el dashboard Accurate.",
+            },
+            segments: [{
+              segment_kind: "project_topic",
+              project_id: "accurate",
+              confidence: 0.87,
+              title: "Revisión dashboard Accurate",
+              summary: "Sebastián y Álvaro revisaron los avances del sprint.",
+              clean_excerpt: "- Revisión sprint Accurate",
+              ideas: [],
+              tasks: [],
+              decisions: [],
+            }],
+          }),
+        },
+      }],
+    }), { status: 200, headers: { "Content-Type": "application/json" } });
+  };
+
+  const autoRes = await analyzeMeetingTranscript({
+    meeting: {
+      title: "WhatsApp call",
+      date: "2026-12-16",
+      startedAt: "2026-12-16T16:29:00.000Z",
+      currentProject: "Unclassified",
+      attendees: [],
+      organizerEmail: "",
+      nearbyMeetings: nearbyAccurate,
+    },
+    transcriptText: "Gabriel: Hola Sebastián y Álvaro, revisemos el dashboard de Accurate antes de las 13:30.",
+    projects: projectsWithRumbo,
+    people: samplePeople,
+    llmConfig: { apiKey: "test-key" },
+    fetchImpl: mockAutoFetch,
+  });
+  assert.ok(seenPrompt.includes("título genérico de llamada"));
+  assert.ok(seenPrompt.includes("account:acc-1:accurate-1330"));
+  assert.equal(autoRes.matched_scheduled_meeting?.link_decision, "auto_link");
+  assert.equal(autoRes.matched_scheduled_meeting?.dedup_key, "account:acc-1:accurate-1330");
+  assert.deepEqual(autoRes.assigned_projects, ["accurate"]);
+  assert.equal(autoRes.segments[0].routing_status, "auto_assigned");
+
+  // Case 2: Personal call 1 min before Accurate with NO substantive match (even if time_proximity is claimed) -> none.
+  const noSubstantiveSignals = evaluateScheduledMeetingMatch(
+    {
+      dedup_key: "account:acc-1:accurate-1330",
+      confidence: 0.95,
+      evidence_signals: ["time_proximity"],
+      evidence: "1 minuto antes",
+    },
+    { nearbyMeetings: nearbyAccurate, assignedProjects: [], startedAt: "2026-12-16T16:29:00.000Z" }
+  );
+  assert.equal(noSubstantiveSignals.link_decision, "none");
+  assert.equal(noSubstantiveSignals.dedup_key, null);
+
+  // Case 3: Ambiguous call (medium confidence 0.70 with 1 substantive signal) -> needs_confirmation.
+  const ambiguous = evaluateScheduledMeetingMatch(
+    {
+      dedup_key: "account:acc-1:accurate-1330",
+      confidence: 0.70,
+      evidence_signals: ["participants"],
+      evidence: "Se mencionó a Sebastián sin confirmar el proyecto.",
+    },
+    { nearbyMeetings: nearbyAccurate, assignedProjects: ["accurate"], startedAt: "2026-12-16T16:28:00.000Z" }
+  );
+  assert.equal(ambiguous.link_decision, "needs_confirmation");
+  assert.equal(ambiguous.dedup_key, "account:acc-1:accurate-1330");
 });

@@ -92,6 +92,17 @@ export default {
       // Existing public share URLs remain reachable. Only the owner can mint or manage them.
       if (!isOwner) base.ACCOUNT_ARCHIVE_BYTES_PER_OWNER = '8388608';
       if (isOwner || path.startsWith('/s/')) base.ACCOUNT_SHARE_LINKS = env.ACCOUNT_SHARE_LINKS;
+      // Public MCP OAuth discovery, registration, and PKCE endpoints must see ACCOUNT_MCP without
+      // exposing ACCOUNT_CONTEXT_MCP_WRITE (which remains owner-only on authenticated routes).
+      const isMcpOAuthPublic = path === '/.well-known/oauth-protected-resource'
+        || path === '/.well-known/oauth-protected-resource/mcp'
+        || path === '/.well-known/oauth-authorization-server'
+        || path === '/oauth/register'
+        || path === '/oauth/authorize'
+        || path === '/oauth/authorize/poll'
+        || path === '/oauth/token'
+        || path === '/oauth/revoke';
+      if (isMcpOAuthPublic || (path === '/mcp' && !principal)) base.ACCOUNT_MCP = env.ACCOUNT_MCP;
       if (isOwner) Object.assign(base, {
         ACCOUNT_MCP: env.ACCOUNT_MCP, ACCOUNT_CONTEXT_MCP: env.ACCOUNT_CONTEXT_MCP,
         ACCOUNT_CONTEXT_MCP_WRITE: env.ACCOUNT_CONTEXT_MCP_WRITE,

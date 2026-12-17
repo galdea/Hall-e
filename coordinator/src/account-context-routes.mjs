@@ -1589,18 +1589,37 @@ export async function contextRoutes(request, env, userId, segments) {
 
       const { projects, people, correctionRules } = await loadUserCatalog(db, userId);
       const activeProjectStates = await loadActiveProjectStates(db, userId, projects, meetingId);
+      const rawNearby = Array.isArray(body.nearbyMeetings) ? body.nearbyMeetings.slice(0, 5) : [];
+      const nearbyMeetings = rawNearby
+        .filter(item => item && typeof item === "object" && String(item.dedupKey ?? item.dedup_key ?? "").trim())
+        .map(item => ({
+          dedupKey: String(item.dedupKey ?? item.dedup_key ?? "").trim().slice(0, 160),
+          title: String(item.title ?? "").trim().slice(0, 160),
+          startTs: String(item.startTs ?? "").trim().slice(0, 64),
+          endTs: String(item.endTs ?? "").trim().slice(0, 64),
+          minutesDelta: Number.isFinite(Number(item.minutesDelta)) ? Number(item.minutesDelta) : null,
+          attendees: Array.isArray(item.attendees) ? item.attendees.slice(0, 20) : [],
+          organizerEmail: String(item.organizerEmail ?? "").trim().slice(0, 160),
+          recommendedProjectId: item.recommendedProjectId ? String(item.recommendedProjectId).trim().slice(0, 80) : null,
+          recommendedProjectName: item.recommendedProjectName ? String(item.recommendedProjectName).trim().slice(0, 120) : null,
+        }));
+      const startedAt = typeof body.startedAt === "string" && body.startedAt.trim()
+        ? body.startedAt.trim().slice(0, 64)
+        : null;
       const analysis = await analyzeMeetingTranscript({
         activeProjectStates,
         verifyQuotes: true,
         meeting: {
           title: body.title || "",
           date: body.date || new Date().toISOString().slice(0, 10),
+          startedAt,
           currentProject: body.currentProject || "Unclassified",
           attendees: Array.isArray(body.attendees) ? body.attendees : [],
           organizerEmail: body.organizerEmail || "",
           winnerAccountEmail: body.winnerAccountEmail || "",
           calendarId: body.calendarId || "",
           descriptionText: body.descriptionText || "",
+          nearbyMeetings,
           correctionRules,
         },
         transcriptText,

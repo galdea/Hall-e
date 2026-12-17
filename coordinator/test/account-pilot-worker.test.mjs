@@ -283,3 +283,33 @@ test('standard account worker connects both providers from the browser and remov
   assert.equal((await state()).mode,'off');
   assert.equal(new Set(stopped).size,2);
 });
+
+test('pilot worker exposes public MCP OAuth metadata only when ACCOUNT_MCP is on while keeping private MCP routes owner-only', async t => {
+  const { env } = setup(t);
+  const resAuthServer = await worker.fetch(new Request(`${origin}/.well-known/oauth-authorization-server`), env);
+  assert.equal(resAuthServer.status, 200);
+  const meta = await resAuthServer.json();
+  assert.equal(meta.issuer, origin);
+  assert.deepEqual(meta.scopes_supported, ['context:read']);
+
+  const resProtected = await worker.fetch(new Request(`${origin}/.well-known/oauth-protected-resource/mcp`), env);
+  assert.equal(resProtected.status, 200);
+  const resInfo = await resProtected.json();
+  assert.equal(resInfo.resource, `${origin}/mcp`);
+
+  const unauthClients = await worker.fetch(new Request(`${origin}/account/v1/mcp-clients`), env);
+  assert.equal(unauthClients.status, 401);
+
+  const unauthMcp = await worker.fetch(new Request(`${origin}/mcp`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }),
+  }), env);
+  assert.equal(unauthMcp.status, 401);
+  assert.match(unauthMcp.headers.get('WWW-Authenticate') || '', /resource_metadata="https:\/\/pilot\.example\.test\/\.well-known\/oauth-protected-resource\/mcp"/);
+
+  const disabledEnv = { ...env };
+  delete disabledEnv.ACCOUNT_MCP;
+  const disabledMeta = await worker.fetch(new Request(`${origin}/.well-known/oauth-authorization-server`), disabledEnv);
+  assert.equal(disabledMeta.status, 404);
+});
