@@ -137,7 +137,7 @@ struct KeychainThreadingTests {
         var config = LLMProviderConfig()
         config.kind = .anthropic
         config.useAI = true
-        config.model = "fixture-model"
+        config.model = "claude-fixture"
         await KeychainStore.$backendOverride.withValue(backend) {
             async let provider = LLMProviderFactory.makeAsync(config: config)
             #expect(await backend.waitForCalls())
