@@ -1,0 +1,154 @@
+name: Package and upload iOS
+# Routine main pushes and PRs use local checks; dispatch-only workflow preserves Actions budget.
+on:
+  workflow_dispatch:
+    inputs:
+      upload:
+        description: Upload signed iOS build to App Store Connect
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hall-e-ios-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  ios:
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      HALLE_ACCOUNT_ORIGIN: ${{ vars.HALLE_ACCOUNT_ORIGIN }}
+      ALLOW_PACKAGED_ACCOUNT_ORIGIN: ${{ vars.ALLOW_PACKAGED_ACCOUNT_ORIGIN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode toolchain
+        run: |
+          if [ -d /Applications/Xcode_26.2.app/Contents/Developer ]; then
+            sudo xcode-select -s /Applications/Xcode_26.2.app/Contents/Developer
+          fi
+          xcodebuild -version
+          xcodebuild -showsdks
+
+      - name: Verify production origin and run iOS unit checks
+        run: |
+          python3 scripts/check-account-release.py
+          swiftc -parse-as-library ios/AccountAPI.swift ios/Tests/AccountCheck.swift -o /tmp/imba-account && /tmp/imba-account
+          swiftc ios/Library.swift ios/Tests/main.swift -o /tmp/imba-library && /tmp/imba-library
+          swiftc -parse-as-library ios/Transcription.swift ios/Tests/SpeechCheck.swift -o /tmp/imba-speech && /tmp/imba-speech
+          swiftc -parse-as-library ios/LocalCalendarProtection.swift ios/Tests/LocalCalendarProtectionCheck.swift -o /tmp/imba-local-cal && /tmp/imba-local-cal
+          swiftc -parse-as-library ios/SilenceReminder.swift ios/MeetingLink.swift ios/Tests/SilenceReminderCheck.swift -o /tmp/imba-silence && /tmp/imba-silence
+
+      - name: Generate Xcode project
+        id: proj
+        run: |
+          ./ios/archive.sh --project-only
+          PROJ_DIR="$(ls -dt dist/ios-archive.* | head -n 1)"
+          echo "proj_dir=$PROJ_DIR" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare App Store Connect API key
+        id: asc
+        if: inputs.upload == true
+        env:
+          KEY_B64: ${{ secrets.ASC_KEY_P8_BASE64 }}
+          KEY_ID: ${{ secrets.ASC_KEY_ID }}
+        run: |
+          if [ -z "${KEY_B64:-}" ] || [ -z "${KEY_ID:-}" ] || [ -z "${{ secrets.ASC_ISSUER_ID }}" ]; then
+            echo "Missing ASC_KEY_P8_BASE64, ASC_KEY_ID, or ASC_ISSUER_ID secret." >&2
+            exit 1
+          fi
+          key_path="${{ runner.temp }}/AuthKey_${KEY_ID}.p8"
+          echo "$KEY_B64" | base64 --decode > "$key_path"
+          chmod 600 "$key_path"
+          echo "key_path=$key_path" >> "$GITHUB_OUTPUT"
+
+      - name: Archive iOS app for App Store Connect
+        if: inputs.upload == true
+        env:
+          PROJ_DIR: ${{ steps.proj.outputs.proj_dir }}
+          KEY_PATH: ${{ steps.asc.outputs.key_path }}
+          KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          xcodebuild \
+            -project "$PROJ_DIR/Imba.xcodeproj" \
+            -scheme Imba \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$PROJ_DIR/DerivedData" \
+            -archivePath "$PROJ_DIR/Imba.xcarchive" \
+            DEVELOPMENT_TEAM=X6TR876MKF \
+            CODE_SIGN_STYLE=Automatic \
+            -authenticationKeyPath "$KEY_PATH" \
+            -authenticationKeyID "$KEY_ID" \
+            -authenticationKeyIssuerID "$ISSUER_ID" \
+            -allowProvisioningUpdates \
+            archive
+
+      - name: Export and upload iOS build to App Store Connect
+        if: inputs.upload == true
+        env:
+          PROJ_DIR: ${{ steps.proj.outputs.proj_dir }}
+          KEY_PATH: ${{ steps.asc.outputs.key_path }}
+          KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          python3 - <<PY
+          import plistlib
+          from pathlib import Path
+          opts = {
+              "method": "app-store-connect",
+              "destination": "upload",
+              "signingStyle": "automatic",
+              "teamID": "X6TR876MKF",
+              "uploadSymbols": True,
+          }
+          Path("${{ steps.proj.outputs.proj_dir }}/ExportOptions.plist").write_bytes(plistlib.dumps(opts))
+          PY
+          xcodebuild \
+            -exportArchive \
+            -archivePath "$PROJ_DIR/Imba.xcarchive" \
+            -exportOptionsPlist "$PROJ_DIR/ExportOptions.plist" \
+            -exportPath "$PROJ_DIR/Exported" \
+            -authenticationKeyPath "$KEY_PATH" \
+            -authenticationKeyID "$KEY_ID" \
+            -authenticationKeyIssuerID "$ISSUER_ID" \
+            -allowProvisioningUpdates
+
+      - name: Capture simulator verification screenshot
+        if: always()
+        run: |
+          IMBA_SYNTHETIC_QA=1 ./ios/build.sh simulator
+          mkdir -p dist/sim-shots
+          udid="$(python3 -c '
+          import json, subprocess
+          data = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"], text=True))
+          candidates = [(rt, d["name"], d["udid"]) for rt, devs in data.get("devices", {}).items() if "iOS" in rt for d in devs if d.get("isAvailable") and "iPhone" in d.get("name", "")]
+          candidates.sort(key=lambda x: ("Pro Max" not in x[1], x[0], x[1]))
+          print(candidates[0][2] if candidates else "")
+          ')"
+          if [ -n "$udid" ]; then
+            xcrun simctl boot "$udid" || true
+            xcrun simctl bootstatus "$udid" -b
+            codesign --force --sign - dist/ios/Imba.app
+            xcrun simctl install "$udid" dist/ios/Imba.app
+            xcrun simctl launch "$udid" cl.gabriel.hall-e.ios --qa-synthetic-5s
+            sleep 4
+            xcrun simctl io "$udid" screenshot dist/sim-shots/01-home.png
+            xcrun simctl shutdown "$udid" || true
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Imba-Context-iOS-Simulator-Screenshots
+          path: dist/sim-shots/*.png
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Clean up ASC API key
+        if: always()
+        run: rm -f "${{ runner.temp }}"/AuthKey_*.p8

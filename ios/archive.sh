@@ -19,7 +19,7 @@ Path('Assets.xcassets/Contents.json').write_text(json.dumps(dict(info=info)))
 Path('Assets.xcassets/AppIcon.appiconset/Contents.json').write_text(json.dumps(dict(info=info,images=[dict(filename='AppIcon.png',idiom='universal',platform='ios',size='1024x1024')])))
 p=plistlib.loads(Path('../../ios/Info.plist').read_bytes())
 p.pop('CFBundleIcons',None)
-p.update(CFBundleIdentifier='$(PRODUCT_BUNDLE_IDENTIFIER)', CFBundleVersion='$(CURRENT_PROJECT_VERSION)',HALLEAccountOrigin='https://halle-account.hall-e-production.workers.dev')
+p.update(CFBundleIdentifier='$(PRODUCT_BUNDLE_IDENTIFIER)', CFBundleVersion='$(CURRENT_PROJECT_VERSION)',HALLEAccountOrigin='https://halle-account.hall-e-production.workers.dev',ITSAppUsesNonExemptEncryption=False)
 Path('Info.plist').write_bytes(plistlib.dumps(p))
 objects={}
 def obj(isa,**kw):
