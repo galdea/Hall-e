@@ -9,7 +9,36 @@ mkdir -p Imba.xcodeproj Assets.xcassets/AppIcon.appiconset Fonts
 cp ../../ios/*.swift .
 cp ../../Sources/HallE/Resources/Grafito/{ImbaContextSans.ttf,OFL.txt} Fonts/
 icon=Assets.xcassets/AppIcon.appiconset/AppIcon.png
-ffmpeg -v error -i ../../docs/store/android/imba-context-play-icon-512.png -vf scale=1024:1024:flags=lanczos,format=rgb24 -frames:v 1 "$icon"
+if command -v ffmpeg >/dev/null 2>&1; then
+  ffmpeg -v error -i ../../docs/store/android/imba-context-play-icon-512.png -vf scale=1024:1024:flags=lanczos,format=rgb24 -frames:v 1 "$icon"
+else
+  # Flatten to opaque 1024x1024 RGB PNG via CoreGraphics when ffmpeg is absent.
+  swift - "$icon" <<'SWIFT'
+import AppKit
+import CoreGraphics
+import ImageIO
+import UniformTypeIdentifiers
+
+let outPath = CommandLine.arguments[1]
+let srcURL = URL(fileURLWithPath: "../../docs/store/android/imba-context-play-icon-512.png")
+guard let img = NSImage(contentsOf: srcURL),
+      let cgImg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+    fatalError("Could not load icon PNG")
+}
+let size = 1024
+let cs = CGColorSpaceCreateDeviceRGB()
+let ctx = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: 0,
+                    space: cs, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+ctx.interpolationQuality = .high
+ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+ctx.fill(CGRect(x: 0, y: 0, width: size, height: size))
+ctx.draw(cgImg, in: CGRect(x: 0, y: 0, width: size, height: size))
+let outCG = ctx.makeImage()!
+let dest = CGImageDestinationCreateWithURL(URL(fileURLWithPath: outPath) as CFURL, UTType.png.identifier as CFString, 1, nil)!
+CGImageDestinationAddImage(dest, outCG, nil)
+guard CGImageDestinationFinalize(dest) else { fatalError("Could not write PNG") }
+SWIFT
+fi
 sips -g hasAlpha "$icon" | grep -q 'hasAlpha: no'
 python3 - <<'PY'
 import glob,json,plistlib,time
