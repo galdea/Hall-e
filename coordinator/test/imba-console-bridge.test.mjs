@@ -68,7 +68,7 @@ async function issue(ctx, nico, projectId, taskId) {
   return wo.body;
 }
 const report = (ctx, nico, p, tk, wo, extra) => ctx.request("POST", `${base(p, tk)}/execution-report`, {
-  token: nico.token, body: { work_order_id: wo, execution_state: "tests_passed", witness: "tests", ...extra },
+  token: nico.token, body: { work_order_id: wo, execution_state: "tests_passed", witness: "tests", commit_sha: "abc1234", ...extra },
 });
 const taskRow = (db, owner, id) => db.prepare("SELECT * FROM project_tasks WHERE user_id=? AND id=?").bind(owner, id).first();
 

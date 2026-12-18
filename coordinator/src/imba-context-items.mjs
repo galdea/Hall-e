@@ -39,7 +39,7 @@ const ALLOWED_STATUSES_BY_KIND = {
 const DEFAULT_STATUS_BY_KIND = {
   stakeholder_interview: "observed_need",
   technical_decision: "proposed",
-  technical_evidence: "implemented_verified",
+  technical_evidence: "proposed",
 };
 
 function cleanString(value) {
@@ -192,6 +192,7 @@ export async function createContextItem(db, actorUserId, {
   untrustedEvidence = false,
   occurredAt = null,
   visibility = "project_shared",
+  verifiedSourceBacked = false,
   nowIso = new Date().toISOString(),
 }) {
   await ensureImbaSchema(db);
@@ -223,6 +224,14 @@ export async function createContextItem(db, actorUserId, {
     visibility: cleanVisibility,
   });
   if (!valid.ok) return valid;
+
+  if (
+    kind === "technical_evidence" &&
+    resolvedStatus === "implemented_verified" &&
+    !((authz.isAdmin && Boolean(cleanSourceRef)) || verifiedSourceBacked === true)
+  ) {
+    return { ok: false, status: 403, error: "verified_evidence_requires_admin_or_verified_bridge" };
+  }
 
   const resolvedOwner = authz.ownerUserId;
   const resolvedProjectId = authz.project.id;
@@ -452,6 +461,15 @@ export async function updateContextItem(db, actorUserId, {
     allowExistingStatus: existing.claim_status,
   });
   if (!valid.ok) return valid;
+
+  if (
+    existing.artifact_kind === "technical_evidence" &&
+    nextStatus === "implemented_verified" &&
+    existing.claim_status !== "implemented_verified" &&
+    !(authz.isAdmin && Boolean(nextSourceRef))
+  ) {
+    return { ok: false, status: 403, error: "verified_evidence_requires_admin_or_verified_bridge" };
+  }
 
   if (nextSupersedes && nextSupersedes === existing.id) {
     return { ok: false, status: 400, error: "cannot_supersede_self" };

@@ -416,6 +416,7 @@ export function createGitHubRepoAdapter({ transport = null } = {}) {
         untrustedEvidence: true,
         occurredAt: resolvedOccurredAt,
         visibility: "project_shared",
+        verifiedSourceBacked: Boolean(evidenceId),
         nowIso,
       });
       if (!created.ok) return created;

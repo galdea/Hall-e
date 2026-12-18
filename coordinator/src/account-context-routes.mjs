@@ -1470,15 +1470,22 @@ async function handlePlannerRoutes(request, env, userId, target, action, rest) {
           transcriptText = String(rec?.transcript ?? imp?.transcript ?? "").trim();
         }
         if (transcriptText && legacyAutoPublish(env)) {
-          autoPublication = await autoPublishProjectMeetingIfEnabled(db, userId, {
-            ownerUserId: revOwner,
-            projectId: revRow.project_id,
-            meetingId: normalizedSessionId,
-            revisionId: action,
-            transcriptText,
-            summaryMd: revRow.summary_md,
-            mediaFields: parsed.body.mediaFields && typeof parsed.body.mediaFields === "object" ? parsed.body.mediaFields : null,
-          });
+          const multiProject = normalizedSessionId
+            ? await db.prepare(
+              "SELECT COUNT(DISTINCT project_id) AS n FROM meeting_topic_segments WHERE user_id=? AND LOWER(meeting_id)=? AND project_id IS NOT NULL AND segment_kind='project_topic'"
+            ).bind(revOwner, normalizedSessionId).first().catch(() => null)
+            : null;
+          if (!multiProject || Number(multiProject.n) <= 1) {
+            autoPublication = await autoPublishProjectMeetingIfEnabled(db, userId, {
+              ownerUserId: revOwner,
+              projectId: revRow.project_id,
+              meetingId: normalizedSessionId,
+              revisionId: action,
+              transcriptText,
+              summaryMd: revRow.summary_md,
+              mediaFields: parsed.body.mediaFields && typeof parsed.body.mediaFields === "object" ? parsed.body.mediaFields : null,
+            });
+          }
         }
       }
       return accountJSON(autoPublication ? { ...outcome, autoPublication } : outcome, 200);
@@ -2373,20 +2380,23 @@ export async function contextRoutes(request, env, userId, segments) {
         }
 
         const autoPublications = [];
-        for (const projId of analysis.assigned_projects ?? []) {
+        const assignedProjects = analysis.assigned_projects ?? [];
+        if (legacyAutoPublish(env) && assignedProjects.length === 1) {
+          const projId = assignedProjects[0];
           const segs = (analysis.segments ?? []).filter(s => s.segment_kind === "project_topic" && s.project_id === projId);
-          if (!legacyAutoPublish(env)) break;
-          if (segs.length === 0 || segs.some(s => s.routing_status === "needs_review")) continue;
-          const summaryMd = segs.map(s => `## ${s.title || "Topic"}\n${s.summary || ""}`).join("\n\n").trim();
-          if (!summaryMd) continue;
-          const autoRes = await autoPublishProjectMeetingIfEnabled(db, userId, {
-            projectId: projId,
-            meetingId,
-            transcriptText,
-            summaryMd,
-          });
-          if (autoRes?.published || autoRes?.reason === "private_override") {
-            autoPublications.push(autoRes);
+          if (segs.length > 0 && !segs.some(s => s.routing_status === "needs_review")) {
+            const summaryMd = segs.map(s => `## ${s.title || "Topic"}\n${s.summary || ""}`).join("\n\n").trim();
+            if (summaryMd) {
+              const autoRes = await autoPublishProjectMeetingIfEnabled(db, userId, {
+                projectId: projId,
+                meetingId,
+                transcriptText,
+                summaryMd,
+              });
+              if (autoRes?.published || autoRes?.reason === "private_override") {
+                autoPublications.push(autoRes);
+              }
+            }
           }
         }
         return accountJSON({

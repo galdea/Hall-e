@@ -119,9 +119,42 @@ function strList(value) {
   return Array.isArray(value) ? value.map((v) => String(v ?? "").trim()).filter(Boolean) : [];
 }
 
-async function loadTask(db, ownerUserId, projectId, taskId) {
-  return db.prepare("SELECT * FROM project_tasks WHERE user_id=? AND project_id=? AND id=?")
-    .bind(ownerUserId, projectId, taskId).first();
+async function loadAuthorizedTask(db, access, projectId, taskId) {
+  const task = await db.prepare("SELECT * FROM project_tasks WHERE user_id=? AND project_id=? AND id=?")
+    .bind(access.ownerUserId, projectId, taskId).first();
+  if (!task) return { ok: false, response: fail("task_not_found", 404) };
+  let sourceMeetingStart = null;
+  if (task.source_meeting_id && access.historicalScope === "from_join") {
+    const meetingRow = await db.prepare(
+      "SELECT start_at FROM account_meetings WHERE user_id=? AND lower(id)=lower(?)"
+    ).bind(access.ownerUserId, task.source_meeting_id).first().catch(() => null);
+    sourceMeetingStart = meetingRow?.start_at ?? null;
+  }
+  const allowed = access.canAccessItem({
+    id: task.id,
+    sourceMeetingId: task.source_meeting_id,
+    ...(sourceMeetingStart ? { timestamp: sourceMeetingStart } : {}),
+    updatedAt: task.updated_at,
+  });
+  if (!allowed) {
+    return { ok: false, response: fail("historical_scope_restricted", 403) };
+  }
+  return { ok: true, task };
+}
+
+function extractExecutionProof(body) {
+  const rawSha = String(body.commit_sha ?? body.commitSha ?? "").trim();
+  const rawCi = String(body.ci_run_id ?? body.ciRunId ?? "").trim();
+  const rawPr = String(body.pr_url ?? body.prUrl ?? "").trim();
+  const commitSha = /^[0-9a-f]{7,40}$/i.test(rawSha) ? rawSha.toLowerCase() : null;
+  const ciRunId = /^[A-Za-z0-9._:-]{3,128}$/.test(rawCi) ? rawCi : null;
+  const prUrl = /^https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/pull\/\d+(?:[/?#].*)?$/i.test(rawPr) ? rawPr : null;
+  return {
+    commitSha,
+    ciRunId,
+    prUrl,
+    hasVerifiableProof: Boolean(commitSha || ciRunId || prUrl),
+  };
 }
 
 /** Authorized, in-scope epistemic state of a project: current decisions and non-evidence items. */
@@ -147,10 +180,15 @@ async function authorizedKnowledge(db, access, projectId) {
   return { decisions, items };
 }
 
-function computeContextRev({ decisions, items }) {
+function computeContextRev({ decisions, items }, access = null) {
   return stableHash({
-    d: decisions.map((r) => [r.id, r.revision, r.decision, r.claim_status]),
-    i: items.map((r) => [r.id, r.revision, r.claim_status, r.title]),
+    d: decisions.map((r) => [r.id, r.revision, r.decision, r.rationale ?? "", r.decided_at, r.claim_status]),
+    i: items.map((r) => [
+      r.id, r.revision, r.claim_status, r.title,
+      Number(r.untrusted_evidence) === 1 ? "" : (r.excerpt_quote ?? ""),
+      r.source_ref ?? "",
+    ]),
+    scope: access?.historicalScope ?? null,
   }).slice(0, 32);
 }
 
@@ -198,8 +236,9 @@ async function linkRoute(request, db, userId, projectId, env, access) {
 }
 
 async function promoteRoute(request, db, userId, projectId, taskId, access) {
-  const task = await loadTask(db, access.ownerUserId, projectId, taskId);
-  if (!task) return fail("task_not_found", 404);
+  const loaded = await loadAuthorizedTask(db, access, projectId, taskId);
+  if (!loaded.ok) return loaded.response;
+  const task = loaded.task;
   if (Number(task.promoted_for_console) === 1) {
     return accountJSON({ ok: true, promoted: true, alreadyPromoted: true, taskId, ticketRev: Number(task.task_revision) }, 200);
   }
@@ -231,11 +270,12 @@ async function promoteRoute(request, db, userId, projectId, taskId, access) {
 }
 
 async function workOrderRoute(db, userId, projectId, taskId, access) {
-  const task = await loadTask(db, access.ownerUserId, projectId, taskId);
-  if (!task) return fail("task_not_found", 404);
+  const loaded = await loadAuthorizedTask(db, access, projectId, taskId);
+  if (!loaded.ok) return loaded.response;
+  const task = loaded.task;
   if (Number(task.promoted_for_console) !== 1) return fail("task_not_promoted", 409);
   const knowledge = await authorizedKnowledge(db, access, projectId);
-  const contextRev = computeContextRev(knowledge);
+  const contextRev = computeContextRev(knowledge, access);
   const snapshotId = `snap_${contextRev.slice(0, 16)}`;
   const ticketRev = Number(task.task_revision);
   const link = await db.prepare(
@@ -313,9 +353,14 @@ async function executionReportRoute(request, db, userId, projectId, taskId, acce
   if (executionState === "running" ? witness !== "running" && !VERIFIED_WITNESSES.has(witness) : !VERIFIED_WITNESSES.has(witness)) {
     return fail("insufficient_evidence", 422, { reason: "witness_not_verified" });
   }
+  const proof = extractExecutionProof(body);
+  if (executionState !== "running" && (witness === "tests" || witness === "tests_integrated") && !proof.hasVerifiableProof) {
+    return fail("insufficient_evidence", 422, { reason: "verifiable_proof_required" });
+  }
 
-  const task = await loadTask(db, access.ownerUserId, projectId, taskId);
-  if (!task) return fail("task_not_found", 404);
+  const loaded = await loadAuthorizedTask(db, access, projectId, taskId);
+  if (!loaded.ok) return loaded.response;
+  const task = loaded.task;
   const wo = await db.prepare(
     "SELECT * FROM imba_console_work_orders WHERE work_order_id=? AND user_id=? AND project_id=? AND task_id=?"
   ).bind(workOrderId, access.ownerUserId, projectId, taskId).first();
@@ -342,14 +387,24 @@ async function executionReportRoute(request, db, userId, projectId, taskId, acce
     dedupeKey, workOrderId, userId: access.ownerUserId, projectId, taskId,
     ticketRev: Number(wo.ticket_rev), contextRev: wo.context_rev,
     executionState, providerState: providerState == null ? null : String(providerState), witness,
-    createdAt: now, payload: { executionState, providerState, witness, summary: body.summary ?? null },
+    createdAt: now,
+    payload: {
+      executionState,
+      providerState,
+      witness,
+      reported_by_user_id: userId,
+      commit_sha: proof.commitSha,
+      ci_run_id: proof.ciRunId,
+      pr_url: proof.prUrl,
+      summary: body.summary ?? null,
+    },
   };
 
   let conflictReason = null;
   if (Number(task.task_revision) !== Number(wo.ticket_rev)) {
     conflictReason = "ticket_rev_conflict";
   } else {
-    const currentRev = computeContextRev(await authorizedKnowledge(db, access, projectId));
+    const currentRev = computeContextRev(await authorizedKnowledge(db, access, projectId), access);
     if (currentRev !== wo.context_rev) conflictReason = "scope_changed";
   }
   if (conflictReason) {
@@ -365,6 +420,7 @@ async function executionReportRoute(request, db, userId, projectId, taskId, acce
     evidenceItemId = `ev_${stableHash(dedupeKey).slice(0, 24)}`;
     const claim = executionState === "pr_draft" ? "pr_open" : "implemented_verified";
     const quote = String(body.summary ?? body.excerpt ?? `${executionState} (${witness})`).slice(0, 500) || executionState;
+    const proofRef = proof.prUrl || (proof.commitSha ? `commit:${proof.commitSha}` : (proof.ciRunId ? `ci:${proof.ciRunId}` : "origin_kind:console_verified"));
     await db.prepare(`
       INSERT OR IGNORE INTO imba_context_items(owner_user_id, id, project_id, artifact_kind, claim_status, title, body_md,
         source_type, source_id, source_ref, repo_full_name, excerpt_quote, untrusted_evidence, author_user_id,
@@ -373,8 +429,18 @@ async function executionReportRoute(request, db, userId, projectId, taskId, acce
     `).bind(
       access.ownerUserId, evidenceItemId, projectId, claim,
       `Verified outcome: ${task.title}`.slice(0, 200),
-      JSON.stringify({ origin_kind: "console_verified", execution_state: executionState, witness, task_id: taskId, work_order_id: workOrderId }),
-      workOrderId, `origin_kind:console_verified`, String(body.repo ?? ""), quote, userId, now, now, now,
+      JSON.stringify({
+        origin_kind: "console_verified",
+        execution_state: executionState,
+        witness,
+        reported_by_user_id: userId,
+        commit_sha: proof.commitSha,
+        ci_run_id: proof.ciRunId,
+        pr_url: proof.prUrl,
+        task_id: taskId,
+        work_order_id: workOrderId,
+      }),
+      workOrderId, proofRef, String(body.repo ?? ""), quote, userId, now, now, now,
     ).run();
   }
 
@@ -399,8 +465,8 @@ async function executionReportRoute(request, db, userId, projectId, taskId, acce
 }
 
 async function closeRoute(db, userId, projectId, taskId, access) {
-  const task = await loadTask(db, access.ownerUserId, projectId, taskId);
-  if (!task) return fail("task_not_found", 404);
+  const loaded = await loadAuthorizedTask(db, access, projectId, taskId);
+  if (!loaded.ok) return loaded.response;
   const now = new Date().toISOString();
   await db.prepare(
     "UPDATE project_tasks SET status='done', updated_by=?, updated_at=?, revision=revision+1 WHERE user_id=? AND project_id=? AND id=?"
@@ -428,6 +494,9 @@ export async function handleConsoleBridgeRoute(request, env, userId, projectId, 
   const ownerUserId = url.searchParams.get("ownerUserId") || null;
   const access = await resolveAuthorizedProjectCorpus(db, userId, { ownerUserId, projectId, capability: "write" });
   if (!access.allowed) return denied(access);
+  if (kind === "link" && access.role !== "owner" && access.role !== "admin") {
+    return fail("forbidden_role", 403);
+  }
 
   switch (kind) {
     case "link": return linkRoute(request, db, userId, projectId, env, access);

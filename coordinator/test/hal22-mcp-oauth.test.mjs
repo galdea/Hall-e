@@ -296,7 +296,7 @@ test("HAL-22: 1-step consent for Codex, Claude, Antigravity + DCR, refresh rotat
     },
   });
   assert.equal(dcr.status, 201);
-  assert.equal(dcr.body.client_kind, "antigravity");
+  assert.equal(dcr.body.client_kind, "other");
 
   const agFlow = await authorizeViaConsent({
     sessionToken: user.token,
@@ -358,11 +358,11 @@ test("HAL-22: 1-step consent for Codex, Claude, Antigravity + DCR, refresh rotat
   const listed = await callWorker(`${apiPrefix}/mcp-clients`, { token: user.token });
   assert.equal(listed.status, 200);
   assert.equal(listed.body.clients.length, 3);
-  assert.deepEqual(listed.body.clients.map(c => c.kind).sort(), ["antigravity", "codex", "claude"].sort());
+  assert.deepEqual(listed.body.clients.map(c => c.kind).sort(), ["other", "codex", "claude"].sort());
   const codexGrant = listed.body.clients.find(c => c.kind === "codex");
   assert.ok(codexGrant.lastUsedAt > 0);
   assert.equal(codexGrant.activeUseAt, codexGrant.lastUsedAt);
-  assert.equal(listed.body.clients.find(c => c.kind === "antigravity").activeUseAt, null);
+  assert.equal(listed.body.clients.find(c => c.kind === "other").activeUseAt, null);
   assert.equal(JSON.stringify(listed.body).includes("halle_oauth_"), false);
 
   // Refresh rotation for Claude works, and old access token is revoked.

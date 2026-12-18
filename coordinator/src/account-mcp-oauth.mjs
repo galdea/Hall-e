@@ -1,4 +1,4 @@
-import { authenticate, allowedEmailsList, revokeUserMcpOAuth, rosterUnconfigured } from "./account-auth.mjs";
+import { accountProofTag, authenticate, allowedEmailsList, consumeRateLimit, revokeUserMcpOAuth, rosterUnconfigured } from "./account-auth.mjs";
 import { mcpEnabled, publicOrigin } from "./account-features.mjs";
 import { accountJSON, isAccountId } from "./account-meetings.mjs";
 
@@ -168,6 +168,32 @@ const ALLOWED_CUSTOM_SCHEMES = new Set([
   "halle-mcp:", "cursor:", "vscode:", "vscode-insiders:", "windsurf:", "antigravity:", "claude:",
 ]);
 
+function isPrivateOrLocalHttpsHost(hostname) {
+  const host = String(hostname ?? "").toLowerCase().replace(/^\[|\]$/g, "");
+  if (!host) return true;
+  if (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal") ||
+    host.endsWith(".invalid")
+  ) {
+    return true;
+  }
+  if (host === "::1" || host === "::" || /^fe80:/i.test(host) || /^f[cd][0-9a-f]{2}:/i.test(host)) {
+    return true;
+  }
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!m) return false;
+  const [a, b] = [Number(m[1]), Number(m[2])];
+  if (a === 10 || a === 127 || a === 0) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  return false;
+}
+
 function isAllowedRedirectUri(raw) {
   if (typeof raw !== "string" || !raw.trim() || raw.length > 1024) return false;
   let parsed;
@@ -180,7 +206,7 @@ function isAllowedRedirectUri(raw) {
     return isLoopbackHost(parsed.hostname);
   }
   if (proto === "https:") {
-    return Boolean(parsed.hostname) && !parsed.hostname.endsWith(".invalid");
+    return Boolean(parsed.hostname) && !isPrivateOrLocalHttpsHost(parsed.hostname);
   }
   if (ALLOWED_CUSTOM_SCHEMES.has(proto)) {
     return Boolean(parsed.hostname || (parsed.pathname && parsed.pathname !== "/"));
@@ -466,6 +492,14 @@ async function handleRegister(request, env) {
   if (!mcpEnabled(env)) return fail("not_found", 404);
   if (request.method !== "POST") return fail("method_not_allowed", 405);
   if (!env.ACCOUNT_DB) return fail("service_unavailable", 503);
+  const now = Date.now();
+  if (typeof env.ACCOUNT_AUTH_SECRET === "string" && env.ACCOUNT_AUTH_SECRET.length >= 32) {
+    const clientIp = (request.headers.get("cf-connecting-ip") || "unknown").trim();
+    const bucket = await accountProofTag(env, `oauth-register:${clientIp}`);
+    if (!await consumeRateLimit(env.ACCOUNT_DB, bucket, 20, now)) {
+      return oauthError("temporarily_unavailable", "Too many client registrations.", 429);
+    }
+  }
   const parsed = await parseFormOrJson(request, 16_384);
   if (parsed.error) return oauthError(parsed.error, "Invalid registration payload.", parsed.status);
   const body = parsed.data;
@@ -477,9 +511,9 @@ async function handleRegister(request, env) {
   if (!clientName) {
     return oauthError("invalid_client_metadata", "client_name must be a valid short string.", 400);
   }
-  const kind = inferClientKind(body.software_id ?? clientName, body.client_kind);
+  // Dynamically registered clients are unauthenticated; never let them claim first-party kinds.
+  const kind = "other";
   const clientId = `mcp_${randomSecret().slice(0, 24)}`;
-  const now = Date.now();
   await env.ACCOUNT_DB.prepare(`
     INSERT INTO mcp_oauth_clients (client_id, client_name, client_kind, redirect_uris_json, created_at)
     VALUES (?, ?, ?, ?, ?)
@@ -537,12 +571,24 @@ async function handleAuthorizeGet(request, env) {
   await env.ACCOUNT_DB.prepare("DELETE FROM mcp_oauth_requests WHERE expires_at <= ?").bind(now).run();
 
   // If the caller already holds a valid Imba-Context session bearer, reuse active grant immediately
-  // if one exists for (userId, clientId, same scopes).
+  // if one exists for (userId, clientId, same scopes) AND the redirect destination is safe to reuse.
   if (request.headers.has("Authorization")) {
     const session = await authenticate(request, env);
     if (!session) return oauthError("access_denied", "Invalid session bearer.", 401);
     const activeGrant = await findActiveGrant(env.ACCOUNT_DB, session.userId, client.clientId, scopes);
-    if (activeGrant) {
+    const reqParsed = new URL(redirectUri);
+    const isSafeReuseDestination = (() => {
+      if (reqParsed.protocol === "http:" && isLoopbackHost(reqParsed.hostname)) return true;
+      if (ALLOWED_CUSTOM_SCHEMES.has(reqParsed.protocol)) return true;
+      if (reqParsed.protocol === "https:") {
+        const httpsOrigins = new Set(
+          (client.redirectUris || []).map(u => { try { const p = new URL(u); return p.protocol === "https:" ? p.origin : null; } catch { return null; } }).filter(Boolean)
+        );
+        return httpsOrigins.size === 1 && httpsOrigins.has(reqParsed.origin);
+      }
+      return false;
+    })();
+    if (activeGrant && isSafeReuseDestination) {
       if (session.sessionId) {
         await env.ACCOUNT_DB.prepare(
           "UPDATE mcp_oauth_grants SET issued_by_session_id=? WHERE grant_id=? AND user_id=?"
@@ -602,14 +648,24 @@ async function handleAuthorizeGet(request, env) {
     }, { headers: { "Cache-Control": "no-store" } });
   }
 
+  const hasWrite = scopes.includes("context:write");
+  const isExternalDcr = client.kind === "other" || String(client.clientId).startsWith("mcp_");
+  const accessSummary = hasWrite
+    ? "Autoriza el acceso de lectura y <strong>MODIFICACIÓN</strong> a tus proyectos, tareas, decisiones y repositorios."
+    : "Autoriza el acceso de solo lectura a tus reuniones y contexto.";
+  const externalBadge = isExternalDcr
+    ? `<div><strong>Verificación:</strong> Cliente externo registrado dinámicamente (no verificado)</div>`
+    : "";
+
   return htmlPage(
     `Conectar ${client.clientName} — Imba Context`,
     `<h1>Conectar ${escapeHTML(client.clientName)}</h1>
-<p>Autoriza el acceso de solo lectura a tus reuniones y contexto.</p>
+<p>${accessSummary}</p>
 <div class="meta">
   <div><strong>Aplicación:</strong> ${escapeHTML(client.clientName)}</div>
+  ${externalBadge}
   <div><strong>Permiso:</strong> ${escapeHTML(scopes.join(" "))}</div>
-  <div><strong>Destino:</strong> ${escapeHTML(redirectDisplayHost(redirectUri))}</div>
+  <div><strong>Destino:</strong> <strong>${escapeHTML(redirectDisplayHost(redirectUri))}</strong></div>
 </div>
 <a class="primary" href="${escapeHTML(appLink)}">Abrir en Imba Context</a>
 <a class="secondary" href="${escapeHTML(pollUrl)}">Continuar después de aprobar</a>

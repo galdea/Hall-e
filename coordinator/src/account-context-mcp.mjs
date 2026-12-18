@@ -1087,7 +1087,7 @@ const writeHandlers = {
       db.prepare("UPDATE project_tasks SET status=?, details=?, updated_by=?, updated_at=?, revision=revision+1 WHERE user_id=? AND id=?")
         .bind(status, nextDetails, `mcp_agent:${actor}`, now, storageOwner, taskId),
       db.prepare("INSERT INTO context_mutation_audit(id, user_id, actor_type, actor_name, entity_type, entity_id, before_json, after_json, created_at) VALUES (?, ?, 'mcp_agent', ?, 'project_task', ?, ?, ?, ?)")
-        .bind(`audit_task_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, storageOwner, actor, taskId, JSON.stringify({ status: existing.status }), JSON.stringify({ status }), now),
+        .bind(`audit_task_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, storageOwner, actor, taskId, JSON.stringify({ status: existing.status }), JSON.stringify({ status, actorUserId }), now),
     ]);
     return jsonResult({ ok: true, taskId, status, updatedBy: `mcp_agent:${actor}` });
   },
@@ -1114,18 +1114,19 @@ const writeHandlers = {
     const now = new Date().toISOString();
     const taskId = `task_mcp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
 
+    const attributedBy = `mcp_agent:${actorUserId}:${actor}`;
     await db.batch([
       db.prepare(`
         INSERT INTO project_tasks(
           user_id, id, project_id, title, details, owner_person_id, owner_name_raw,
           status, priority, due_date, source_meeting_id, source_segment_id, source_quote,
           updated_by, updated_at, claim_status, origin_kind, revision
-        ) VALUES (?, ?, ?, ?, '', NULL, ?, 'open', ?, ?, NULL, NULL, '', ?, ?, 'confirmed', 'mcp', 1)
-      `).bind(owner, taskId, project.id, title, ownerName, priority, dueDate, `mcp_agent:${actor}`, now),
+        ) VALUES (?, ?, ?, ?, '', NULL, ?, 'open', ?, ?, NULL, NULL, '', ?, ?, 'held_unverified', 'mcp', 1)
+      `).bind(owner, taskId, project.id, title, ownerName, priority, dueDate, attributedBy, now),
       db.prepare("INSERT INTO context_mutation_audit(id, user_id, actor_type, actor_name, entity_type, entity_id, before_json, after_json, created_at) VALUES (?, ?, 'mcp_agent', ?, 'project_task', ?, NULL, ?, ?)")
-        .bind(`audit_newtask_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, owner, actor, taskId, JSON.stringify({ projectId: project.id, title }), now),
+        .bind(`audit_newtask_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, owner, actor, taskId, JSON.stringify({ projectId: project.id, title, claimStatus: "held_unverified", actorUserId }), now),
     ]);
-    return jsonResult({ ok: true, taskId, projectId: project.id, title });
+    return jsonResult({ ok: true, taskId, projectId: project.id, title, claimStatus: "held_unverified" });
   },
 
   async add_project_decision(env, actorUserId, args) {
@@ -1143,17 +1144,18 @@ const writeHandlers = {
     const now = new Date().toISOString();
     const decId = `dec_mcp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
 
+    const attributedBy = `mcp_agent:${actorUserId}:${actor}`;
     await db.batch([
       db.prepare(`
         INSERT INTO project_decisions(
           user_id, id, project_id, decision, rationale, decided_by, decided_at,
           source_meeting_id, source_segment_id, source_quote, claim_status, updated_by, updated_at, revision
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, '', 'confirmed', ?, ?, 1)
-      `).bind(owner, decId, project.id, decision, rationale, decidedBy, now, `mcp_agent:${actor}`, now),
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, '', 'held_unverified', ?, ?, 1)
+      `).bind(owner, decId, project.id, decision, rationale, decidedBy, now, attributedBy, now),
       db.prepare("INSERT INTO context_mutation_audit(id, user_id, actor_type, actor_name, entity_type, entity_id, before_json, after_json, created_at) VALUES (?, ?, 'mcp_agent', ?, 'project_decision', ?, NULL, ?, ?)")
-        .bind(`audit_dec_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, owner, actor, decId, JSON.stringify({ projectId: project.id, decision }), now),
+        .bind(`audit_dec_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, owner, actor, decId, JSON.stringify({ projectId: project.id, decision, claimStatus: "held_unverified", actorUserId }), now),
     ]);
-    return jsonResult({ ok: true, decisionId: decId, projectId: project.id });
+    return jsonResult({ ok: true, decisionId: decId, projectId: project.id, claimStatus: "held_unverified" });
   },
 
   async apply_context_correction(env, actorUserId, args) {
@@ -1205,7 +1207,7 @@ const writeHandlers = {
           updated_at = excluded.updated_at
       `).bind(owner, id, project.id, fullName, repoUrl, localPath, defaultBranch, `mcp_agent:${actor}`, now),
       db.prepare("INSERT INTO context_mutation_audit(id, user_id, actor_type, actor_name, entity_type, entity_id, before_json, after_json, created_at) VALUES (?, ?, 'mcp_agent', ?, 'project_repository', ?, NULL, ?, ?)")
-        .bind(`audit_repo_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, owner, actor, id, JSON.stringify({ projectId: project.id, repoFullName: fullName }), now),
+        .bind(`audit_repo_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, owner, actor, id, JSON.stringify({ projectId: project.id, repoFullName: fullName, actorUserId }), now),
     ]);
     return jsonResult({ ok: true, id, projectId: project.id, repoFullName: fullName, repoUrl });
   },
@@ -1236,7 +1238,7 @@ const writeHandlers = {
       db.prepare("UPDATE project_ideas SET status=?, updated_by=?, updated_at=?, revision=revision+1 WHERE user_id=? AND id=?")
         .bind(status, `mcp_agent:${actor}`, now, storageOwner, existing.id),
       db.prepare("INSERT INTO context_mutation_audit(id, user_id, actor_type, actor_name, entity_type, entity_id, before_json, after_json, created_at) VALUES (?, ?, 'mcp_agent', ?, 'project_idea', ?, ?, ?, ?)")
-        .bind(`audit_idea_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, storageOwner, actor, existing.id, JSON.stringify({ status: existing.status }), JSON.stringify({ status }), now),
+        .bind(`audit_idea_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, storageOwner, actor, existing.id, JSON.stringify({ status: existing.status }), JSON.stringify({ status, actorUserId }), now),
     ]);
     return jsonResult({ ok: true, ideaId: existing.id, status });
   },
@@ -1264,7 +1266,7 @@ const writeHandlers = {
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).bind(actorUserId, id, project.id, title, bodyMd, initiativeTag, `mcp_agent:${actor}`, now, now),
       db.prepare("INSERT INTO context_mutation_audit(id, user_id, actor_type, actor_name, entity_type, entity_id, before_json, after_json, created_at) VALUES (?, ?, 'mcp_agent', ?, 'project_insight', ?, NULL, ?, ?)")
-        .bind(`audit_ins_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, actorUserId, actor, id, JSON.stringify({ projectId: project.id, title }), now),
+        .bind(`audit_ins_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, actorUserId, actor, id, JSON.stringify({ projectId: project.id, title, actorUserId }), now),
     ]);
     return jsonResult({ ok: true, insightId: id, projectId: project.id, title });
   },

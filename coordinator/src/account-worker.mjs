@@ -235,7 +235,8 @@ export default {
     try {
       // Every authorization decision below reads this; see setSharedProjectsMode.
       setSharedProjectsMode(env?.ACCOUNT_DB, sharedProjectsSwitch(env));
-      const path = new URL(request.url).pathname;
+      const requestUrl = new URL(request.url);
+      const path = requestUrl.pathname;
       const response = path.startsWith('/calendar-sync/') || path==='/account/v1/calendar-sync' || path.startsWith('/account/v1/calendar-sync/')
         ? await calendarAccess(request, env, ctx) : await route(request, env, ctx);
       const headers = new Headers(response.headers);
@@ -244,6 +245,9 @@ export default {
       if (!/\bno-store\b/.test(headers.get("Cache-Control") ?? "")) headers.set("Cache-Control", "no-store");
       headers.set("Referrer-Policy", "no-referrer");
       headers.set("X-Content-Type-Options", "nosniff");
+      if (requestUrl.protocol === "https:") {
+        headers.set("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+      }
       return new Response(response.body, {status: response.status, headers});
     } catch {
       // Provider errors, object keys and user content must never reach a client or a log.

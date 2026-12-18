@@ -824,9 +824,9 @@ export async function autoPublishProjectMeetingIfEnabled(db, actorUserId, {
   }
 
   const autoShare = await db.prepare(
-    "SELECT auto_share_project_meetings FROM imba_project_auto_share WHERE project_id=? AND user_id=?"
+    "SELECT auto_share_project_meetings, sharing_since FROM imba_project_auto_share WHERE project_id=? AND user_id=?"
   ).bind(authz.project.id, actorUserId).first();
-  if (!autoShare || Number(autoShare.auto_share_project_meetings) !== 1) {
+  if (!autoShare || Number(autoShare.auto_share_project_meetings) !== 1 || !autoShare.sharing_since) {
     return {
       ok: true,
       published: false,
@@ -849,6 +849,23 @@ export async function autoPublishProjectMeetingIfEnabled(db, actorUserId, {
       meetingId: cleanMeetingId,
       audienceNature: visRow.audience_nature,
     };
+  }
+
+  const meetingRow = await db.prepare(
+    "SELECT start_at FROM account_meetings WHERE user_id=? AND LOWER(id)=?"
+  ).bind(authz.ownerUserId, cleanMeetingId).first().catch(() => null);
+  if (meetingRow?.start_at) {
+    const startMs = Date.parse(String(meetingRow.start_at));
+    const sinceMs = Date.parse(String(autoShare.sharing_since));
+    if (Number.isFinite(startMs) && Number.isFinite(sinceMs) && startMs < sinceMs) {
+      return {
+        ok: true,
+        published: false,
+        reason: "before_sharing_since",
+        projectId: authz.project.id,
+        meetingId: cleanMeetingId,
+      };
+    }
   }
 
   const published = await publishMeetingWithMode(db, authz.ownerUserId, {
