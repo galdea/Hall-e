@@ -96,6 +96,8 @@ internal class AccountCalendar internal constructor(
     private val linkedRecording: (String) -> MobileMeeting? = { mediaStore?.find(it) },
     private val pruneAccountAudio: (String) -> Boolean = { mediaStore?.pruneTranscribedAudio(it) == true },
     private val prunePersonalAudio: (String) -> Boolean = { personalMedia?.pruneTranscribedAudio(it) == true },
+    shareLinkEncrypt: (ByteArray) -> String = { raw -> String(raw, Charsets.UTF_8) },
+    shareLinkDecrypt: (String) -> ByteArray = { encoded -> encoded.toByteArray(Charsets.UTF_8) },
 ) {
     constructor(context: Context, session: AccountSession) : this(
         session = session,
@@ -107,6 +109,8 @@ internal class AccountCalendar internal constructor(
         previouslyUnscopedMedia = MobileMeetingStore(context, personalOwnerScope = null),
         phoneTextFiles = AccountTranscriptCache(File(context.noBackupFilesDir, "phone-final-text/" + session.scope)),
         photoFiles = AccountPhotoFiles(context, session.scope),
+        shareLinkEncrypt = { raw -> AndroidVault.seal(AccountShareLinks.KEY_ALIAS, raw) },
+        shareLinkDecrypt = { encoded -> AndroidVault.open(AccountShareLinks.KEY_ALIAS, encoded) },
     )
 
     val media: MobileMeetingStore get() = requireNotNull(mediaStore)
@@ -201,7 +205,7 @@ internal class AccountCalendar internal constructor(
         check(storage.commit(mapOf("audio-$recordingId" to null, "promote-$recordingId" to null)))
     }
     val recordingDeletes = AccountRecordingDeletes(storage)
-    val shareLinks = AccountShareLinks(storage)
+    val shareLinks = AccountShareLinks(storage, encrypt = shareLinkEncrypt, decrypt = shareLinkDecrypt)
     /** Photographed paper notes waiting for the account (ADR 0012 revision 3, P1). */
     val photos = AccountMeetingPhotos(storage, photoFiles)
     /** How many more photos this meeting takes: the service's limit, less what it holds and what is queued. */

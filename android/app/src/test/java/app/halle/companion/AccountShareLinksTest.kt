@@ -173,4 +173,23 @@ class AccountShareLinksTest {
         assertEquals(ShareLinkPlan.Reuse(url), reused)
         assertTrue("Reusing active local link must not hit network", reuseCalls.isEmpty())
     }
+
+    @Test fun encryptedShareLinksNeverStorePlaintextTokenAndSurvivePurgeRevoked() {
+        val sealedStorage = MemoryCalendarStorage()
+        val encryptedLinks = AccountShareLinks(
+            sealedStorage,
+            encrypt = { bytes -> java.util.Base64.getEncoder().encodeToString(bytes.reversedArray()) },
+            decrypt = { encoded -> java.util.Base64.getDecoder().decode(encoded).reversedArray() },
+        )
+        val (_, request) = service { JSONObject().put("shareId", "sh_enc").put("url", url) }
+        encryptedLinks.create(meeting, recording, "UTC", request = request)
+
+        val storedKey = sealedStorage.keys("share-").single()
+        val rawStored = sealedStorage.getString(storedKey)!!
+        assertTrue(rawStored.startsWith("v1:"))
+        assertFalse("Raw share token must not appear in storage", rawStored.contains(token))
+        assertEquals(url, encryptedLinks.link(meeting, recording)!!.getString("url"))
+        assertEquals(1, encryptedLinks.purgeRevoked(revokedShareTokens = listOf("sh_enc")))
+        assertNull(encryptedLinks.link(meeting, recording))
+    }
 }

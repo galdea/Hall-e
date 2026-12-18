@@ -72,10 +72,13 @@ struct LLMProviderConfig: Codable, Equatable {
     var allowCloudTranscriptProcessing: Bool = false
     var preferLocal: Bool = true
 
-    /// Stable per-provider account. Independent of `baseURL` so editing the URL
-    /// (local/custom providers) can't orphan a stored key.
+    /// Per-provider Keychain account. Custom providers bind to the normalized origin
+    /// so changing the custom endpoint never sends a saved key to a different host.
     var keychainAccount: String {
-        KeychainStore.llmKeyAccount(providerKind: kind.rawValue, host: kind.rawValue)
+        if kind == .custom, let origin = Self.normalizedOrigin(effectiveBaseURL) {
+            return KeychainStore.llmKeyAccount(providerKind: kind.rawValue, host: origin)
+        }
+        return KeychainStore.llmKeyAccount(providerKind: kind.rawValue, host: kind.rawValue)
     }
 
     /// Account used by older builds (derived from the editable base-URL host).
@@ -172,15 +175,30 @@ extension LLMProviderConfig {
                                  "Revisa el proveedor, la URL y el modelo antes de conectar.")
     }
 
-    /// True when `effectiveBaseURL` has an `http` or `https` scheme and a non-empty host.
+    /// True when `effectiveBaseURL` is a safe `https` URL (or loopback `http` URL) with a non-empty host.
     var hasValidHTTPBaseURL: Bool {
         Self.isValidHTTPURL(effectiveBaseURL)
+    }
+
+    static func normalizedOrigin(_ raw: String) -> String? {
+        guard let components = URLComponents(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let scheme = components.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              components.user == nil, components.password == nil,
+              let host = components.host?.lowercased(), !host.isEmpty else { return nil }
+        if let port = components.port {
+            return "\(scheme)://\(host):\(port)"
+        }
+        return "\(scheme)://\(host)"
     }
 
     static func isValidHTTPURL(_ raw: String) -> Bool {
         guard let components = URLComponents(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
               let scheme = components.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              components.user == nil, components.password == nil,
               let host = components.host, !host.isEmpty else { return false }
+        if scheme == "http" {
+            return isLoopbackEndpoint(raw)
+        }
         return true
     }
 

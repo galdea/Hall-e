@@ -119,10 +119,18 @@ struct LLMEndpointConsentTests {
     @Test func baseURLValidationRejectsMalformedSchemesLikeHttpvs() {
         #expect(!LLMProviderConfig.isValidHTTPURL("httpvs://api.anthropic.com/v1"))
         #expect(!LLMProviderConfig.isValidHTTPURL("ftp://api.anthropic.com/v1"))
+        #expect(!LLMProviderConfig.isValidHTTPURL("http://remote.example.com/v1"))
         #expect(!LLMProviderConfig.isValidHTTPURL("not-a-url"))
         #expect(!LLMProviderConfig.isValidHTTPURL(""))
         #expect(LLMProviderConfig.isValidHTTPURL("https://api.anthropic.com/v1"))
         #expect(LLMProviderConfig.isValidHTTPURL("http://localhost:11434/v1"))
+        #expect(LLMProviderConfig.isValidHTTPURL("http://127.0.0.1:11434/v1"))
+
+        var customA = LLMProviderConfig(kind: .custom, baseURL: "https://one.example.com/v1")
+        let customB = LLMProviderConfig(kind: .custom, baseURL: "https://two.example.com/v1")
+        #expect(customA.keychainAccount != customB.keychainAccount)
+        customA.baseURL = "https://two.example.com/v2"
+        #expect(customA.keychainAccount == customB.keychainAccount)
 
         var config = LLMProviderConfig()
         config.kind = .custom

@@ -55,12 +55,29 @@ internal sealed interface ShareLinkPlan {
     data object CreateNew : ShareLinkPlan
 }
 
-internal class AccountShareLinks(private val storage: CalendarStorage) {
+internal class AccountShareLinks(
+    private val storage: CalendarStorage,
+    private val encrypt: (ByteArray) -> String = { raw -> String(raw, Charsets.UTF_8) },
+    private val decrypt: (String) -> ByteArray = { encoded -> encoded.toByteArray(Charsets.UTF_8) },
+) {
     private fun key(meetingId: String, recordingId: String) = "share-$meetingId/$recordingId"
+
+    private fun encodeRecord(value: JSONObject): String =
+        ENCRYPTED_PREFIX + encrypt(value.toString().toByteArray(Charsets.UTF_8))
+
+    private fun decodeRecord(raw: String): JSONObject? {
+        val jsonText = if (raw.startsWith(ENCRYPTED_PREFIX)) {
+            runCatching { String(decrypt(raw.removePrefix(ENCRYPTED_PREFIX)), Charsets.UTF_8) }.getOrNull()
+                ?: return null
+        } else {
+            raw
+        }
+        return runCatching { JSONObject(jsonText) }.getOrNull()
+    }
 
     /** `{shareId, url, expiresAt?}` (epoch ms) as the service returned it, or null when none is live. */
     fun link(meetingId: String, recordingId: String): JSONObject? =
-        storage.getString(key(meetingId, recordingId))?.let { runCatching { JSONObject(it) }.getOrNull() }
+        storage.getString(key(meetingId, recordingId))?.let(::decodeRecord)
 
     /** Live local copy that has not expired; drops stale expired copies so the caller re-checks remote state. */
     fun activeLink(meetingId: String, recordingId: String, nowMs: Long = System.currentTimeMillis()): JSONObject? {
@@ -146,7 +163,7 @@ internal class AccountShareLinks(private val storage: CalendarStorage) {
         val stored = JSONObject().put("shareId", shareId).put("url", url)
         // Epoch milliseconds, as the service sends them; a zero or missing value simply goes unsaid.
         reply.optLong("expiresAt", 0L).takeIf { it > 0 }?.let { stored.put("expiresAt", it) }
-        check(storage.commit(mapOf(key(meetingId, recordingId) to stored.toString()))) { "Phone storage is unavailable." }
+        check(storage.commit(mapOf(key(meetingId, recordingId) to encodeRecord(stored)))) { "Phone storage is unavailable." }
         return stored
     }
 
@@ -181,7 +198,7 @@ internal class AccountShareLinks(private val storage: CalendarStorage) {
         val edits = mutableMapOf<String, String?>()
         for (k in storage.keys("share-")) {
             val raw = storage.getString(k) ?: continue
-            val obj = runCatching { JSONObject(raw) }.getOrNull()
+            val obj = decodeRecord(raw)
             val shareId = obj?.optNullableString("shareId")
             val urlToken = obj?.optNullableString("url")?.let(::extractShareTokenFromUrl)
             val meetingId = k.removePrefix("share-").substringBefore('/').trim().lowercase(java.util.Locale.ROOT)
@@ -200,6 +217,8 @@ internal class AccountShareLinks(private val storage: CalendarStorage) {
     companion object {
         /** The default the contract names; the service applies it when no value is sent. */
         const val DEFAULT_DAYS = 30
+        internal const val KEY_ALIAS = "halle.private.share.links.v1"
+        private const val ENCRYPTED_PREFIX = "v1:"
 
         internal fun extractShareTokenFromUrl(url: String): String? {
             val uri = runCatching { URI(url) }.getOrNull() ?: return null

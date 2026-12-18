@@ -28,9 +28,29 @@ export async function authorizeMcpProjectCall(db, {
  * Generates a read-only preview snippet for registering Imba-Context's `/mcp` endpoint in
  * compatible agent clients without ever editing client configs silently or embedding tokens.
  */
+function isValidMcpPreviewUrl(rawUrl) {
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  if (parsed.username || parsed.password) return false;
+  const proto = parsed.protocol.toLowerCase();
+  const host = parsed.hostname.toLowerCase();
+  if (!host) return false;
+  if (proto === "https:") {
+    return !host.endsWith(".invalid");
+  }
+  if (proto === "http:") {
+    return host === "127.0.0.1" || host === "localhost" || host === "[::1]";
+  }
+  return false;
+}
+
 export function buildMcpClientConfigPreview({ client, endpointUrl }) {
   const cleanUrl = String(endpointUrl ?? "").trim();
-  if (!cleanUrl.startsWith("https://") && !cleanUrl.startsWith("http://127.0.0.1") && !cleanUrl.startsWith("http://localhost")) {
+  if (!isValidMcpPreviewUrl(cleanUrl)) {
     throw new Error("invalid_mcp_endpoint_url");
   }
   const normalized = String(client ?? "").trim().toLowerCase();

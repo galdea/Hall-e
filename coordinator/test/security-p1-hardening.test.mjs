@@ -9,6 +9,7 @@ import { mcpRoute } from "../src/account-mcp.mjs";
 import accountWorker from "../src/account-worker.mjs";
 import { ensureConsoleBridgeSchema } from "../src/imba-console-bridge.mjs";
 import { createGeminiDecisionsAdapter } from "../src/imba-gemini-decisions.mjs";
+import { authorizeMcpProjectCall, buildMcpClientConfigPreview } from "../src/imba-mcp-scope.mjs";
 import { autoPublishProjectMeetingIfEnabled } from "../src/imba-publication.mjs";
 import { openAccountDatabase } from "../test-support/account.mjs";
 
@@ -452,4 +453,15 @@ test("P2: sanitizer strips Unicode Tags & HTML entities, Gemini uses systemInstr
   });
   assert.equal(tasksMd.includes("![leak](https://evil.test)"), false);
   assert.equal(tasksMd.includes("[exfil](https://evil.test)"), false);
+
+  // 5. buildMcpClientConfigPreview rejects prefix-spoofed http loopback hosts and userinfo URLs.
+  for (const badEndpoint of [
+    "http://localhost.evil.com/mcp",
+    "http://127.0.0.1.evil.com/mcp",
+    "http://remote.example/mcp",
+    "https://user:pass@halle.test/mcp",
+  ]) {
+    assert.throws(() => buildMcpClientConfigPreview({ client: "codex", endpointUrl: badEndpoint }), /invalid_mcp_endpoint_url/);
+  }
+  assert.equal(buildMcpClientConfigPreview({ client: "codex", endpointUrl: "http://127.0.0.1:8787/mcp" }).snippet.mcpServers["Imba-Context"].url, "http://127.0.0.1:8787/mcp");
 });
