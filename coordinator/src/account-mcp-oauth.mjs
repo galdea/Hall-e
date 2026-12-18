@@ -88,6 +88,9 @@ const oauthError = (error, description, status = 400) =>
   Response.json({ error, error_description: description }, { status, headers: { "Cache-Control": "no-store" } });
 
 const PAGE_POLICY = "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'";
+const POLL_SCRIPT = `(function(){var l=document.getElementById("continue-link");if(!l)return;var u=l.getAttribute("href");if(!u)return;var t=0,b=false;function c(){if(b)return;b=true;fetch(u,{headers:{Accept:"application/json"},cache:"no-store"}).then(function(r){if(r.status===410){clearInterval(t);return null;}return r.ok?r.json():null;}).then(function(d){if(d&&d.redirectTo){clearInterval(t);window.location.assign(d.redirectTo);}}).catch(function(){}).finally(function(){b=false;});}t=setInterval(c,1500);document.addEventListener("visibilitychange",function(){if(!document.hidden)c();});window.addEventListener("focus",c);})();`;
+const POLL_SCRIPT_HASH = "sha256-fa0pFcnc3yg3vCXDrAllR7WFx0Wn52qK2WU2EJg+wqc=";
+const POLL_PAGE_POLICY = `default-src 'none'; style-src 'unsafe-inline'; script-src '${POLL_SCRIPT_HASH}'; connect-src 'self'; frame-ancestors 'none'`;
 const STYLE = `:root{color-scheme:light dark;--ink:#111;--quiet:#5c5c5c;--accent:#1f6feb;--paper:#fff}
 @media(prefers-color-scheme:dark){:root{--ink:#f2f2f2;--quiet:#a8a8a8;--accent:#4c8dff;--paper:#111}}
 *{box-sizing:border-box}
@@ -102,19 +105,21 @@ a.secondary{display:block;padding:.65rem 1rem;border-radius:.75rem;border:1px so
 .meta{font-size:.9rem;background:#0001;padding:.75rem 1rem;border-radius:.65rem;margin-bottom:1.2rem;text-align:left}`;
 
 function htmlPage(title, body, refreshUrl = null, status = 200) {
-  const refreshTag = refreshUrl ? `<meta http-equiv="refresh" content="10; url=${escapeHTML(refreshUrl)}">` : "";
+  const refreshTag = refreshUrl ? `<noscript><meta http-equiv="refresh" content="10; url=${escapeHTML(refreshUrl)}"></noscript>` : "";
+  const scriptTag = refreshUrl ? `<script>${POLL_SCRIPT}</script>` : "";
+  const policy = refreshUrl ? POLL_PAGE_POLICY : PAGE_POLICY;
   return new Response(`<!doctype html>
 <html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">${refreshTag}
 <title>${escapeHTML(title)}</title><style>${STYLE}</style></head>
-<body><main>${body}</main></body></html>
+<body><main>${body}</main>${scriptTag}</body></html>
 `, {
     status,
     headers: {
       "Cache-Control": "no-store",
       "Referrer-Policy": "no-referrer",
       "X-Content-Type-Options": "nosniff",
-      "Content-Security-Policy": PAGE_POLICY,
+      "Content-Security-Policy": policy,
       "Content-Type": "text/html; charset=utf-8",
     },
   });
@@ -668,7 +673,7 @@ async function handleAuthorizeGet(request, env) {
   <div><strong>Destino:</strong> <strong>${escapeHTML(redirectDisplayHost(redirectUri))}</strong></div>
 </div>
 <a class="primary" href="${escapeHTML(appLink)}">Abrir en Imba Context</a>
-<a class="secondary" href="${escapeHTML(pollUrl)}">Continuar después de aprobar</a>
+<a id="continue-link" class="secondary" href="${escapeHTML(pollUrl)}">Continuar después de aprobar</a>
 <p>Si ya iniciaste sesión en la app de Imba Context, confírmalo allí; esta página continuará automáticamente.</p>`,
     pollUrl
   );
@@ -708,7 +713,8 @@ async function handleAuthorizePoll(request, env) {
       `Esperando confirmación — ${row.client_name}`,
       `<h1>Confirma en Imba Context</h1>
 <p>Esperando tu aprobación para ${escapeHTML(row.client_name)}.</p>
-<a class="primary" href="${escapeHTML(appLink)}">Abrir en Imba Context</a>`,
+<a class="primary" href="${escapeHTML(appLink)}">Abrir en Imba Context</a>
+<a id="continue-link" class="secondary" href="${escapeHTML(pollUrl)}">Continuar después de aprobar</a>`,
       pollUrl
     );
   }

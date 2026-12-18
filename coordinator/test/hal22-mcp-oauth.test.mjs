@@ -524,8 +524,22 @@ test("HAL-22: HTML consent page, poll 302 redirect, auto-reuse redirect, and RFC
   const htmlRes = await callWorker(authPath, { headers: { accept: "text/html" } });
   assert.equal(htmlRes.status, 200);
   assert.match(htmlRes.body, /halle:\/\/mcp-consent\?request=[A-Za-z0-9_-]{16,128}/);
+  assert.match(htmlRes.body, /<a id="continue-link" class="secondary" href="[^"]*\/oauth\/authorize\/poll\?/);
+  assert.match(htmlRes.body, /<noscript><meta http-equiv="refresh"/);
+  const scriptMatch = /<script>([\s\S]*?)<\/script>/.exec(htmlRes.body);
+  assert.ok(scriptMatch, "expected inline polling script");
+  const expectedHash = `sha256-${createHash("sha256").update(scriptMatch[1]).digest("base64")}`;
+  const csp = htmlRes.headers.get("content-security-policy") || "";
+  assert.ok(csp.includes(`script-src '${expectedHash}'`), `unexpected script-src CSP: ${csp}`);
+  assert.match(csp, /connect-src 'self'/);
+  assert.match(csp, /frame-ancestors 'none'/);
   const reqId = /halle:\/\/mcp-consent\?request=([A-Za-z0-9_-]+)/.exec(htmlRes.body)[1];
   const pollHref = /url=([^"]+)"/.exec(htmlRes.body)[1].replaceAll("&amp;", "&");
+
+  const pendingPollHtml = await callWorker(pollHref, { headers: { accept: "text/html" } });
+  assert.equal(pendingPollHtml.status, 200);
+  assert.match(pendingPollHtml.body, /<a id="continue-link" class="secondary" href="[^"]*\/oauth\/authorize\/poll\?/);
+  assert.match(pendingPollHtml.body, /<script>/);
 
   assert.equal((await callWorker(`${apiPrefix}/mcp-consents/${reqId}`, {
     method: "POST",
