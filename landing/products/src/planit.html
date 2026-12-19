@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="es-CL">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#141519">
+<title>Imba Planit · El mapa vivo de tu proyecto</title>
+<meta name="description" content="Imba Planit arma el plan con lo que tu equipo acordó y lo recalcula solo cuando el trabajo avanza o se atrasa.">
+<link rel="icon" href="./img/favicon-planit.svg" type="image/svg+xml">
+<link rel="preload" as="font" href="../shared/fonts/plex.woff2" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="./base.css">
+<link rel="stylesheet" href="./r8.css">
+<script type="module" src="./planit.mjs"></script>
+</head>
+<body id="inicio" data-p="planit">
+<a class="skip" href="#contenido">Saltar al contenido</a>
+<header><div class="wrap bar">
+<a href="#inicio" class="brand"><img src="./img/planit.svg" width="172" height="29" alt="Imba Planit"></a>
+<nav aria-label="Principal"><a href="#integraciones">Integraciones</a><a href="#cronograma">Cronograma</a><a href="#tareas">Tablero</a><a href="../context/">Imba Context</a><a href="./console.html">Imba Console</a></nav>
+<span class="pronto">Próximamente</span>
+</div></header>
+<main id="contenido">
+<section class="intro">
+<div class="wrap hero ancha">
+<div class="headline">
+<h1>Tu proyecto,<br><span>en un mapa que se mueve solo.</span></h1>
+<p>Imba Planit arma el plan con lo que tu equipo ya acordó. Cuando una tarea avanza o se atrasa, recalcula las fechas, te muestra qué se ve afectado y propone cómo llegar a tiempo.</p>
+<p class="nota-estado">Concepto en desarrollo. Aún no está disponible.</p>
+</div>
+<div class="mapa" id="mapa">
+<p class="sr">Demostración: el mapa del proyecto «Agenda de citas» conecta ocho tareas hasta la fecha de apertura. Una tarea se atrasa dos días, el mapa marca la ruta afectada y la nueva fecha, y luego propone reasignar una tarea para volver a la fecha original.</p>
+<svg viewBox="0 0 700 600" preserveAspectRatio="none" aria-hidden="true" fill="none"></svg>
+<div class="aviso" id="aviso" aria-hidden="true">Apertura: lunes 12</div>
+</div>
+</div>
+</section>
+<section class="integrations" id="integraciones" aria-labelledby="integrations-title">
+<div class="wrap">
+<div class="integration-title">
+<p class="micro">Integraciones</p>
+<h2 id="integrations-title">Conecta lo que ya usas.</h2>
+</div>
+<div class="integration-row">
+<h3>Asistentes vía MCP</h3>
+<ul role="list">
+<li><img src="./img/integrations/codex-color.svg" width="21" height="21" alt="">Codex</li>
+<li><img src="./img/integrations/claude-color.svg" width="21" height="21" alt="">Claude Code</li>
+<li><img src="./img/integrations/antigravity-color.svg" width="21" height="21" alt="">Antigravity</li>
+<li><img src="./img/integrations/grok.svg" width="21" height="21" alt="">Grok</li>
+<li><img src="./img/integrations/copilot-color.svg" width="21" height="21" alt="">Microsoft 365 Copilot</li>
+</ul>
+</div>
+<div class="integration-row">
+<h3>Calendarios</h3>
+<ul role="list">
+<li><img src="./img/integrations/google-calendar-2020.svg" width="21" height="21" alt="">Google Calendar</li>
+<li><img src="./img/integrations/microsoftoutlook.svg" width="21" height="21" alt="">Outlook</li>
+<li><img src="./img/integrations/apple.svg" width="21" height="21" alt="">Apple Calendar · iCloud</li>
+</ul>
+</div>
+<div class="integration-row">
+<h3>Archivos y conocimiento</h3>
+<ul role="list">
+<li><img src="./img/integrations/google-drive-2020.svg" width="21" height="21" alt="">Google Drive</li>
+<li><img src="./img/integrations/microsoft-onedrive.svg" width="21" height="21" alt="">OneDrive</li>
+<li><img src="./img/integrations/microsoftsharepoint.svg" width="21" height="21" alt="">SharePoint</li>
+<li><img src="./img/integrations/notion-icon.svg" width="21" height="21" alt="">Notion</li>
+</ul>
+</div>
+<div class="integration-row">
+<h3>Correo y chats</h3>
+<ul role="list">
+<li><img src="./img/integrations/google-gmail-2020.svg" width="21" height="21" alt="">Gmail</li>
+<li><img src="./img/integrations/microsoftoutlook.svg" width="21" height="21" alt="">Outlook Mail</li>
+<li><img src="./img/integrations/slack-icon.svg" width="21" height="21" alt="">Slack</li>
+<li><img src="./img/integrations/microsoft-teams.svg" width="21" height="21" alt="">Teams · canales</li>
+<li><img src="./img/integrations/whatsapp-icon.svg" width="21" height="21" alt="">WhatsApp</li>
+<li><img src="./img/integrations/discord-icon.svg" width="21" height="21" alt="">Discord</li>
+<li><img src="./img/integrations/telegram.svg" width="21" height="21" alt="">Telegram</li>
+</ul>
+</div>
+<div class="integration-row">
+<h3>Proyectos</h3>
+<ul role="list">
+<li><img src="./img/integrations/github-icon.svg" width="21" height="21" alt="">GitHub</li>
+<li><img src="./img/integrations/linear-icon.svg" width="21" height="21" alt="">Linear</li>
+<li class="imba-console"><img src="./img/integrations/imba.svg" width="21" height="21" alt="">Imba Console</li>
+</ul>
+</div>
+</div>
+</section>
+<section class="block plan-vivo" id="cronograma"><div class="wrap">
+<div class="heading"><small>El cronograma de Imba Planit · concepto</small><h2>Se atrasa una tarea.<br>Ves todo lo que cambia.</h2><p>Planit recalcula las fechas que dependen de ella, te muestra cuánto se corre la apertura y propone un ajuste. Tú decides si lo aplicas.</p></div>
+<div class="workspace angosta">
+<p class="sr">Demostración: el cronograma de la «Agenda de citas» muestra siete tareas entre el lunes 5 y la apertura del lunes 12. La ficha del paciente se atrasa dos días, las pruebas con la clínica pasan al lunes 12 y la apertura al miércoles 14. Planit propone que Vale tome las pruebas el viernes 9 y la apertura vuelve al lunes 12.</p>
+<div class="desktop" aria-hidden="true">
+<div class="window"><i></i><span>Agenda de citas · Cronograma</span><img alt="" src="./img/imba-wordmark.svg"></div>
+<div class="crono" id="crono">
+<div class="linea-t"><div class="dias"></div><div class="carriles"><div class="malla"><i class="hoy" id="hoy"></i><i class="hito"><span></span></i></div></div></div>
+<aside class="cambios"><h3>Qué cambió</h3><ul></ul><div class="propuesta"><small>Planit propone</small><p>Vale toma las pruebas y parte el viernes con lo que ya está listo.</p><span>Aplicar</span></div></aside>
+</div>
+</div>
+</div>
+</div></section>
+<section class="block light" id="tareas"><div class="wrap">
+<div class="heading"><small>El tablero de Imba Planit</small><h2>Nadie escribió<br>estas tareas.</h2><p>Llegan con su responsable, su fecha y su origen: lo que el equipo acordó en Imba Context o lo que los agentes terminaron en Imba Console.</p></div>
+<div class="steps claro" id="vistas" role="group" aria-label="Vista del tablero"><button type="button" aria-pressed="true">Tablero</button><button type="button" aria-pressed="false">Lista</button><i class="pill"></i></div>
+<div class="workspace">
+<div class="desktop">
+<div class="window"><i></i><span>Agenda de citas · Clínica</span><img alt="" src="./img/imba-wordmark.svg"></div>
+<div class="tablero" id="tablero" aria-hidden="true">
+<div class="col"><h3>Por hacer <span></span></h3></div>
+<div class="col"><h3>En curso <span></span></h3></div>
+<div class="col"><h3>Hecho <span></span></h3></div>
+</div>
+</div>
+</div>
+</div></section>
+<section class="block familia" id="ciclo"><div class="wrap">
+<div class="heading"><small>La familia Imba</small><h2>Se conversa, se planifica<br>y se construye.</h2><p>Tres productos que se pasan el trabajo uno a otro. Lo que termina vuelve al principio como contexto nuevo.</p></div>
+<div class="marca-ciclo"><div class="word"><img src="./img/imba-wordmark.svg" alt=""><svg id="marca" aria-hidden="true"></svg></div></div>
+<ol class="tres" role="list">
+<li data-k="context"><a href="../context/"><img src="./img/context.svg" width="176" height="30" alt="Imba Context"><b>Recuerda</b><p>Guarda lo que tu equipo acordó, proyecto por proyecto.</p></a></li>
+<li data-k="planit"><a href="./planit.html"><img src="./img/planit.svg" width="176" height="30" alt="Imba Planit"><b>Ordena</b><p>Convierte esos acuerdos en un plan que se mueve solo.</p></a></li>
+<li data-k="console"><a href="./console.html"><img src="./img/console.svg" width="176" height="30" alt="Imba Console"><b>Ejecuta</b><p>Pone a tus agentes a construirlo y devuelve lo hecho.</p></a></li>
+</ol>
+</div></section>
+</main>
+<footer class="pie" id="pie"><div class="wrap pie-fila">
+<a class="de-imba" href="https://www.imba.cl/"><span>A product of</span><img src="./img/imba-wordmark.svg" width="78" height="24" alt="IMBA"></a>
+<span class="insignia">Vista previa local</span>
+</div></footer>
+</body>
+</html>

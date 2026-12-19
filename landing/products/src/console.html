@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="es-CL">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#141519">
+<title>Imba Console · Un pedido, todos tus agentes trabajando</title>
+<meta name="description" content="Escribe lo que quieres construir. Imba Console lo reparte entre Claude Code, Codex, Antigravity y Grok Build y te avisa cuando te necesita.">
+<link rel="icon" href="./img/favicon-console.svg" type="image/svg+xml">
+<link rel="preload" as="font" href="../shared/fonts/plex.woff2" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="./base.css">
+<link rel="stylesheet" href="./r8.css">
+<script type="module" src="./console.mjs"></script>
+</head>
+<body id="inicio" data-p="console">
+<a class="skip" href="#contenido">Saltar al contenido</a>
+<svg aria-hidden="true" class="symbols" xmlns="http://www.w3.org/2000/svg"><defs>
+<symbol id="external" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></symbol>
+</defs></svg>
+<header><div class="wrap bar">
+<a href="#inicio" class="brand"><img src="./img/console.svg" width="172" height="29" alt="Imba Console"></a>
+<nav aria-label="Principal"><a href="#integraciones">Integraciones</a><a href="#pantalla">Bandeja</a><a href="../context/">Imba Context</a><a href="./planit.html">Imba Planit</a></nav>
+<a class="acceso" href="https://imba.sh/lista-espera">Lista de espera</a>
+</div></header>
+<main id="contenido">
+<section class="intro">
+<div class="wrap hero ancha">
+<div class="headline">
+<h1>Un pedido.<br><span>Todos tus agentes trabajando.</span></h1>
+<p>Escribe lo que quieres construir. Imba Console lo reparte entre Claude Code, Codex, Antigravity y Grok Build, los hace trabajar al mismo tiempo y te avisa solo cuando te necesita.</p>
+<div class="actions"><a class="cta" href="https://imba.sh/lista-espera"><span>Pedir acceso</span><svg><use href="#external"/></svg></a></div>
+<p class="nota-estado">Para macOS. Windows x64 en vista previa.</p>
+</div>
+<div class="desktop consola" id="consola">
+<p class="sr">Demostración: se escribe el pedido «Una agenda de citas para la clínica», se aprueba el plan y cuatro agentes trabajan a la vez, cada uno en su panel. Uno espera una reserva, otro pide una decisión y al final todas las tareas quedan listas.</p>
+<div aria-hidden="true">
+<div class="window"><i></i><span>Agenda de citas · Clínica</span><img alt="" src="./img/imba-wordmark.svg"></div>
+<div class="cuerpo">
+<div class="lado"><span>Inicio</span><span>Bandeja <b id="bandeja">1</b></span><span>Proyectos</span><span class="activo">Flota</span><span>Equipo</span><span>Máquinas</span></div>
+<div class="trabajo">
+<div class="pedido"><small>¿Qué se construye?</small><p id="pedido"></p><span class="aprobar" id="aprobar">Revisar y aprobar</span></div>
+<div class="plan" id="plan"><span>6 tareas</span><span>4 agentes</span><span>Costo estimado antes de empezar</span></div>
+<div class="paneles" id="paneles"></div>
+<div class="resumen"><span id="resumen">Esperando tu pedido</span><b id="cuenta"></b></div>
+</div>
+</div>
+</div>
+</div>
+</div>
+</section>
+<section class="integrations" id="integraciones" aria-labelledby="integrations-title">
+<div class="wrap">
+<div class="integration-title">
+<p class="micro">Integraciones</p>
+<h2 id="integrations-title">Conecta lo que ya usas.</h2>
+</div>
+<div class="integration-row">
+<h3>Asistentes vía MCP</h3>
+<ul role="list">
+<li><img src="./img/integrations/codex-color.svg" width="21" height="21" alt="">Codex</li>
+<li><img src="./img/integrations/claude-color.svg" width="21" height="21" alt="">Claude Code</li>
+<li><img src="./img/integrations/antigravity-color.svg" width="21" height="21" alt="">Antigravity</li>
+<li><img src="./img/integrations/grok.svg" width="21" height="21" alt="">Grok</li>
+<li><img src="./img/integrations/copilot-color.svg" width="21" height="21" alt="">Microsoft 365 Copilot</li>
+</ul>
+</div>
+<div class="integration-row">
+<h3>Calendarios</h3>
+<ul role="list">
+<li><img src="./img/integrations/google-calendar-2020.svg" width="21" height="21" alt="">Google Calendar</li>
+<li><img src="./img/integrations/microsoftoutlook.svg" width="21" height="21" alt="">Outlook</li>
+<li><img src="./img/integrations/apple.svg" width="21" height="21" alt="">Apple Calendar · iCloud</li>
+</ul>
+</div>
+<div class="integration-row">
+<h3>Archivos y conocimiento</h3>
+<ul role="list">
+<li><img src="./img/integrations/google-drive-2020.svg" width="21" height="21" alt="">Google Drive</li>
+<li><img src="./img/integrations/microsoft-onedrive.svg" width="21" height="21" alt="">OneDrive</li>
+<li><img src="./img/integrations/microsoftsharepoint.svg" width="21" height="21" alt="">SharePoint</li>
+<li><img src="./img/integrations/notion-icon.svg" width="21" height="21" alt="">Notion</li>
+</ul>
+</div>
+<div class="integration-row">
+<h3>Correo y chats</h3>
+<ul role="list">
+<li><img src="./img/integrations/google-gmail-2020.svg" width="21" height="21" alt="">Gmail</li>
+<li><img src="./img/integrations/microsoftoutlook.svg" width="21" height="21" alt="">Outlook Mail</li>
+<li><img src="./img/integrations/slack-icon.svg" width="21" height="21" alt="">Slack</li>
+<li><img src="./img/integrations/microsoft-teams.svg" width="21" height="21" alt="">Teams · canales</li>
+<li><img src="./img/integrations/whatsapp-icon.svg" width="21" height="21" alt="">WhatsApp</li>
+<li><img src="./img/integrations/discord-icon.svg" width="21" height="21" alt="">Discord</li>
+<li><img src="./img/integrations/telegram.svg" width="21" height="21" alt="">Telegram</li>
+</ul>
+</div>
+<div class="integration-row">
+<h3>Proyectos</h3>
+<ul role="list">
+<li><img src="./img/integrations/github-icon.svg" width="21" height="21" alt="">GitHub</li>
+<li><img src="./img/integrations/linear-icon.svg" width="21" height="21" alt="">Linear</li>
+</ul>
+</div>
+</div>
+</section>
+<section class="block light" id="pantalla"><div class="wrap">
+<div class="heading"><small>Imba Console para escritorio</small><h2>Solo lo que<br>te necesita.</h2><p>Los permisos y las decisiones de todos tus agentes llegan a una sola Bandeja. Ves el costo antes de gastar y nadie pisa el trabajo de otro.</p></div>
+<div class="steps claro" id="cvistas" role="group" aria-label="Vista de Imba Console"><button type="button" aria-pressed="true">Bandeja</button><button type="button" aria-pressed="false">Costo</button><button type="button" aria-pressed="false">Reservas</button><i class="pill"></i></div>
+<div class="workspace angosta">
+<p class="sr">Demostración con tres vistas. Bandeja: un permiso de Codex, una decisión de Antigravity que vence en doce minutos y una propuesta de Claude Code. Costo: el pedido «Una agenda de citas para la clínica» con el costo estimado por tarea, en cifras de ejemplo, antes de aprobar. Reservas: cada archivo lo tiene un solo agente, otro espera su turno y un modelo de otra familia revisa el resultado.</p>
+<div class="desktop" aria-hidden="true">
+<div class="window"><i></i><span id="ctitulo">Bandeja</span><img alt="" src="./img/imba-wordmark.svg"></div>
+<div class="cvista" id="cvista"></div>
+</div>
+</div>
+</div></section>
+<section class="integrations" id="compatibilidad" aria-labelledby="compat-titulo"><div class="wrap">
+<div class="integration-title"><p class="micro">Compatibilidad</p><h2 id="compat-titulo">Tus agentes, tus máquinas.</h2></div>
+<div class="integration-row"><h3>Agentes</h3><ul role="list">
+<li><img src="./img/claude-color.svg" width="21" height="21" alt="">Claude Code</li>
+<li><img src="./img/codex-color.svg" width="21" height="21" alt="">Codex</li>
+<li class="texto">Gemini CLI</li>
+<li><img src="./img/antigravity-color.svg" width="21" height="21" alt="">Antigravity</li>
+<li><img src="./img/grok.svg" width="21" height="21" alt="">Grok Build</li>
+<li class="texto">OpenCode</li>
+</ul></div>
+<div class="integration-row"><h3>Máquinas</h3><ul role="list"><li class="texto">Tu computador</li><li class="texto">Servidores remotos por SSH</li><li class="texto">Red privada</li></ul></div>
+<div class="integration-row"><h3>Teclado</h3><ul role="list"><li class="texto"><kbd>⌘K</kbd>Cambio rápido</li><li class="texto"><kbd>⌘J</kbd>Bandeja</li><li class="texto"><kbd>⌘0</kbd>Flota</li></ul></div>
+<div class="integration-row"><h3>Privacidad</h3><ul role="list"><li class="texto">Llaves en el llavero del sistema</li><li class="texto">Sin telemetría</li><li class="texto">Sin cuenta para uso local</li></ul></div>
+</div></section>
+<section class="block finale" id="acceso"><div class="wrap"><div class="heading"><small>Acceso</small><h2>Pide tu lugar en Imba Console.</h2><p>Por ahora se entra por lista de espera. Para macOS; Windows x64 en vista previa.</p></div>
+<div class="actions centro"><a class="cta" href="https://imba.sh/lista-espera"><span>Pedir acceso</span><svg><use href="#external"/></svg></a></div>
+</div></section>
+<section class="block familia" id="ciclo"><div class="wrap">
+<div class="heading"><small>La familia Imba</small><h2>Se conversa, se planifica<br>y se construye.</h2><p>Tres productos que se pasan el trabajo uno a otro. Lo que termina vuelve al principio como contexto nuevo.</p></div>
+<div class="marca-ciclo"><div class="word"><img src="./img/imba-wordmark.svg" alt=""><svg id="marca" aria-hidden="true"></svg></div></div>
+<ol class="tres" role="list">
+<li data-k="context"><a href="../context/"><img src="./img/context.svg" width="176" height="30" alt="Imba Context"><b>Recuerda</b><p>Guarda lo que tu equipo acordó, proyecto por proyecto.</p></a></li>
+<li data-k="planit"><a href="./planit.html"><img src="./img/planit.svg" width="176" height="30" alt="Imba Planit"><b>Ordena</b><p>Convierte esos acuerdos en un plan que se mueve solo.</p></a></li>
+<li data-k="console"><a href="./console.html"><img src="./img/console.svg" width="176" height="30" alt="Imba Console"><b>Ejecuta</b><p>Pone a tus agentes a construirlo y devuelve lo hecho.</p></a></li>
+</ol>
+</div></section>
+</main>
+<footer class="pie" id="pie"><div class="wrap pie-fila">
+<a class="de-imba" href="https://www.imba.cl/"><span>A product of</span><img src="./img/imba-wordmark.svg" width="78" height="24" alt="IMBA"></a>
+<span class="insignia">Vista previa local</span>
+</div></footer>
+</body>
+</html>
